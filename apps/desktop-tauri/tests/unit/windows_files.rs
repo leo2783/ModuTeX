@@ -358,8 +358,21 @@ fn streaming_hash_matches_full_read_revision_across_chunk_boundaries() {
         let name = format!("chunk_{index}.tex");
         std::fs::write(dir.join(&name), &payload).unwrap();
         let rel = RelativePath::parse(&name).unwrap();
-        let full = root.read_file_bounded(&rel, 5 * 1024 * 1024).unwrap();
-        let digest = root.hash_file_bounded(&rel, 5 * 1024 * 1024).unwrap();
+        let full = root.read_file_bounded(&rel, size).unwrap();
+        let digest = root.hash_file_bounded(&rel, size).unwrap();
+        // Both APIs share a reader. Check the original revision wire format independently.
+        let mut message = b"modutex-rev-v1:".to_vec();
+        message.extend(full.identity.volume_serial.to_le_bytes());
+        message.extend(full.identity.file_id.to_le_bytes());
+        message.extend((size as u64).to_le_bytes());
+        message.extend(&payload);
+        let expected = format!("sha256:{:x}", Sha256::digest(&message));
+        assert_eq!(full.bytes, payload);
+        assert_eq!(digest.revision.as_str(), expected);
+        if let Some(limit) = size.checked_sub(1) {
+            assert!(matches!(root.hash_file_bounded(&rel, limit), Err(FsError::FileTooLarge { .. })));
+            assert!(matches!(root.read_file_bounded(&rel, limit), Err(FsError::FileTooLarge { .. })));
+        }
         assert_eq!(digest.revision, full.revision, "size={size}");
         assert_eq!(digest.identity, full.identity, "size={size}");
         assert_eq!(digest.len, full.bytes.len() as u64, "size={size}");

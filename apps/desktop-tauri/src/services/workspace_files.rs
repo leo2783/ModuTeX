@@ -4,10 +4,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::AtomicBool,
-        Mutex, OnceLock,
-    },
+    sync::{atomic::AtomicBool, Mutex, OnceLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -71,6 +68,10 @@ fn cacheable_timestamp(last_write: u64, now: u64) -> bool {
     last_write != 0 && now.saturating_sub(last_write) > RACY_FILETIME_WINDOW_TICKS
 }
 
+fn cacheable_stamp(stamp: FileStamp, now: u64) -> bool {
+    cacheable_timestamp(stamp.last_write_time, now) && cacheable_timestamp(stamp.change_time, now)
+}
+
 impl WorkspaceSearchCache {
     fn get_fresh(
         &mut self,
@@ -80,7 +81,7 @@ impl WorkspaceSearchCache {
         now_ticks: u64,
     ) -> Option<CachedSearchFile> {
         // Refuse cached reuse for files modified within the racy-timestamp window.
-        if !cacheable_timestamp(stamp.last_write_time, now_ticks) {
+        if !cacheable_stamp(stamp, now_ticks) {
             return None;
         }
         let key = (root, path.to_owned());
@@ -112,8 +113,8 @@ impl WorkspaceSearchCache {
         if let Some(old) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old.memory_bytes);
         }
-        while !self.entries.is_empty()
-            && self.total_bytes.saturating_add(memory_bytes) > MAX_SEARCH_CACHE_BYTES
+        while self.entries.len() >= MAX_WORKSPACE_SCAN_ENTRIES
+            || self.total_bytes.saturating_add(memory_bytes) > MAX_SEARCH_CACHE_BYTES
         {
             if let Some(oldest_key) = self
                 .entries
@@ -149,22 +150,23 @@ impl WorkspaceSearchCache {
     }
 
     fn invalidate_root(&mut self, root: FileIdentity) {
-        self.entries.retain(|(entry_root, _), _| *entry_root != root);
+        self.entries
+            .retain(|(entry_root, _), _| *entry_root != root);
         self.total_bytes = self.entries.values().map(|v| v.memory_bytes).sum();
     }
 }
 
 static SEARCH_CACHE: OnceLock<Mutex<WorkspaceSearchCache>> = OnceLock::new();
 
-fn search_cache() -> &'static Mutex<WorkspaceSearchCache> {
-    SEARCH_CACHE.get_or_init(|| Mutex::new(WorkspaceSearchCache::default()))
+fn search_cache() -> std::sync::MutexGuard<'static, WorkspaceSearchCache> {
+    SEARCH_CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
 }
 
 pub fn last_search_scan_metrics() -> SearchScanMetrics {
-    search_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .last_metrics
+    search_cache().last_metrics
 }
 
 fn current_filetime_ticks() -> u64 {
@@ -277,10 +279,7 @@ impl FilesystemService {
                 continue;
             }
 
-            let cached = search_cache()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get_fresh(root_id, entry.path.as_str(), stamp, now_ticks);
+            let cached = search_cache().get_fresh(root_id, entry.path.as_str(), stamp, now_ticks);
 
             let file_content = if let Some(hit) = cached {
                 metrics.cache_hits += 1;
@@ -312,20 +311,17 @@ impl FilesystemService {
                     }
                     Err(_) => CachedSearchContent::Binary,
                 };
-                if cacheable_timestamp(stamp.last_write_time, now_ticks)
+                if cacheable_stamp(stamp, now_ticks)
                     && stamp.identity == read.identity
                     && stamp.size_bytes == byte_len as u64
                 {
-                    search_cache()
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(
-                            root_id,
-                            entry.path.as_str(),
-                            stamp,
-                            byte_len,
-                            content.clone(),
-                        );
+                    search_cache().insert(
+                        root_id,
+                        entry.path.as_str(),
+                        stamp,
+                        byte_len,
+                        content.clone(),
+                    );
                 }
                 content
             };
@@ -366,10 +362,7 @@ impl FilesystemService {
             }
         }
         metrics.elapsed_us = started.elapsed().as_micros() as u64;
-        search_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .last_metrics = metrics;
+        search_cache().last_metrics = metrics;
         Ok(WorkspaceFileSearchResult { hits, truncated })
     }
 
@@ -393,10 +386,7 @@ impl FilesystemService {
     ) -> Result<WorkspaceFileStat, FilesystemError> {
         let access = self.workspace_file_write_access(owner, workspace_id)?;
         access.root.create_file(path, bytes)?;
-        search_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_path(access.root.identity(), path.as_str());
+        search_cache().invalidate_path(access.root.identity(), path.as_str());
         wire_stat(path, FileKind::File, bytes.len() as u64)
     }
 
@@ -420,10 +410,7 @@ impl FilesystemService {
     ) -> Result<WorkspaceFileStat, FilesystemError> {
         let access = self.workspace_file_write_access(owner, workspace_id)?;
         let stat = access.root.move_path(source, destination)?;
-        search_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_root(access.root.identity());
+        search_cache().invalidate_root(access.root.identity());
         wire_stat(destination, stat.kind, stat.size_bytes)
     }
 
@@ -437,10 +424,7 @@ impl FilesystemService {
     ) -> Result<WorkspaceFileStat, FilesystemError> {
         let access = self.workspace_file_write_access(owner, workspace_id)?;
         let stat = access.root.copy_path(source, destination, cancelled)?;
-        search_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_root(access.root.identity());
+        search_cache().invalidate_root(access.root.identity());
         wire_stat(destination, stat.kind, stat.size_bytes)
     }
 
@@ -452,10 +436,7 @@ impl FilesystemService {
     ) -> Result<(), FilesystemError> {
         let access = self.workspace_file_write_access(owner, workspace_id)?;
         access.root.recycle_path(path)?;
-        search_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_root(access.root.identity());
+        search_cache().invalidate_root(access.root.identity());
         Ok(())
     }
 
@@ -487,6 +468,46 @@ mod tests {
     };
     use std::{fs, sync::Arc, thread, time::Duration};
     use uuid::Uuid;
+
+    #[test]
+    fn zero_payload_entries_obey_lru_capacity_and_timestamp_guards() {
+        let mut cache = WorkspaceSearchCache::default();
+        let root = FileIdentity {
+            volume_serial: 1,
+            file_id: 2,
+        };
+        let stamp = FileStamp {
+            identity: root,
+            size_bytes: 0,
+            last_write_time: 1,
+            change_time: 1,
+        };
+        let now = RACY_FILETIME_WINDOW_TICKS + 2;
+        for i in 0..MAX_WORKSPACE_SCAN_ENTRIES {
+            cache.insert(root, &i.to_string(), stamp, 0, CachedSearchContent::Binary);
+        }
+        assert!(cache.get_fresh(root, "0", stamp, now).is_some());
+        cache.insert(root, "new", stamp, 0, CachedSearchContent::Binary);
+        assert_eq!(cache.entries.len(), MAX_WORKSPACE_SCAN_ENTRIES);
+        assert!(cache.get_fresh(root, "1", stamp, now).is_none());
+        assert!(cache.get_fresh(root, "0", stamp, now).is_some());
+        for time in [0, 2, now, u64::MAX] {
+            assert!(!cacheable_stamp(
+                FileStamp {
+                    change_time: time,
+                    ..stamp
+                },
+                now
+            ));
+            assert!(!cacheable_stamp(
+                FileStamp {
+                    last_write_time: time,
+                    ..stamp
+                },
+                now
+            ));
+        }
+    }
 
     #[test]
     fn timestamp_guard_matches_strict_age_without_overflow() {
@@ -551,8 +572,32 @@ mod tests {
         assert_eq!(m2.disk_reads, 0);
         assert_eq!(m2.cache_hits, 48);
 
+        // A tool preserving the original mtime and length still changes NTFS ChangeTime.
+        let path = ws.join("chap_17.tex");
+        let original = fs::metadata(&path).unwrap().modified().unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        for token in ["TokenBravo", "TokenDelta", "TokenGamma"] {
+            fs::write(&path, content.replace("TokenAlpha", token)).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(original)
+                .unwrap();
+            thread::sleep(Duration::from_millis(40));
+            let result = service
+                .workspace_files_search(&owner, &opened.id, None, token, 256, &cancel)
+                .unwrap();
+            assert_eq!(result.hits.len(), 1);
+            assert_eq!(result.hits[0].path.as_str(), "chap_17.tex");
+        }
+
         // Modifying a single file immediately invalidates only that file (even inside racy window).
-        fs::write(ws.join("chap_17.tex"), "\\section{Updated}\nNewUniquePhraseHere\n").unwrap();
+        fs::write(
+            ws.join("chap_17.tex"),
+            "\\section{Updated}\nNewUniquePhraseHere\n",
+        )
+        .unwrap();
         let r3 = service
             .workspace_files_search(
                 &owner,
@@ -575,11 +620,14 @@ mod tests {
             let result = service
                 .workspace_files_search(&owner, &opened.id, None, query, 256, &cancel)
                 .unwrap();
-            let actual: Vec<_> = result.hits.iter()
+            let actual: Vec<_> = result
+                .hits
+                .iter()
                 .filter(|hit| hit.path.as_str() == "chap_17.tex")
                 .map(|hit| hit.preview.as_str())
                 .collect();
-            let expected: Vec<_> = text.lines()
+            let expected: Vec<_> = text
+                .lines()
                 .filter(|line| line.to_lowercase().contains(query))
                 .collect();
             assert_eq!(actual, expected);

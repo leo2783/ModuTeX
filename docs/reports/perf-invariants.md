@@ -53,7 +53,7 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 分塊串流雜湊與全檔讀取的等價性
 
-令檔案內容位元組序列為 $B=b_1\|\cdots\|b_k$，各區塊滿足 $|b_i|\le 65536$。SHA-256 的壓縮狀態滿足結合律：依序呼叫 `hasher.update(b_i)` 等價於一次呼叫 `hasher.update(B)`。函式 `hash_from_handle` 僅配置單一 64 KiB 堆疊緩衝區（$O(1)$ 記憶體），先對 `file_id` 與長度前綴做域分離，再串流吸收各區塊，完成後二次核對 `after_id == identity && after_size == total && total == size`。若讀取期間檔案被覆寫或截斷，二次核對即拒絕並回報衝突，不會產生過期版本雜湊。存檔衝突檢查（`write_file_internal`、`delete_file_if_revision_internal`）與編譯後磁碟快照核對（`validate_compile_snapshot_excluding`）全面改用此串流雜湊，將尖峰記憶體從 $O(|B|)$（最高 64 MiB）降至常數 64 KiB。[串流實作](../../apps/desktop-tauri/src/platform/windows_files.rs) · [快照 $O(1)$ 雜湊對照](../../apps/desktop-tauri/src/services/filesystem.rs) · [邊界屬性測試](../../apps/desktop-tauri/tests/unit/windows_files.rs)
+令檔案內容位元組序列為 $B=b_1\|\cdots\|b_k$，各區塊滿足 $|b_i|\le 65536$。固定前綴後，第 i 次 update 完成時，已處理的完整區塊及尚未滿一區塊的尾端等於前 i 段串接的結果。初始值只含前綴，每次附加新位元組後仍滿足此條件。只在結尾填補一次，故摘要等於整份串接後的一次性雜湊。函式 `hash_from_handle` 僅配置單一 64 KiB 堆疊緩衝區（$O(1)$ 記憶體），先對 `file_id` 與長度前綴做域分離，再串流吸收各區塊，完成後二次核對 `after_id == identity && after_size == total && total == size`。身分與長度檢查無法辨識同長度覆寫。此等價性以讀取期間內容穩定為前提。緩衝讀取若觀察到初始長度不同，會依實際位元組重算前綴。屬性測試獨立串接版本前綴和原始資料，驗證兩條路徑與單次 SHA-256 一致。存檔衝突檢查（`write_file_internal`、`delete_file_if_revision_internal`）與編譯後磁碟快照核對（`validate_compile_snapshot_excluding`）全面改用此串流雜湊，將尖峰記憶體從 $O(|B|)$（最高 64 MiB）降至常數 64 KiB。[串流實作](../../apps/desktop-tauri/src/platform/windows_files.rs) · [快照 $O(1)$ 雜湊對照](../../apps/desktop-tauri/src/services/filesystem.rs) · [邊界屬性測試](../../apps/desktop-tauri/tests/unit/windows_files.rs)
 
 ## 內容定址編譯產物快取與失效邊界
 
@@ -74,11 +74,11 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 工作區搜尋快取與 NTFS 同刻度寫入反例
 
-工作區搜尋以 `(FileIdentity, RelativePath)` 為鍵，比對 `FileStamp { file_size, last_write_time_100ns }` 決定是否重用快取位元組，並限制快取總量 $\le 32\text{ MiB}$（LRU 驅逐）且於檔案新增、搬移、複製、刪除時主動失效。
+工作區搜尋以 `(FileIdentity, RelativePath)` 為鍵，比對 `FileStamp { identity, size_bytes, last_write_time, change_time }` 決定是否重用快取位元組，並限制快取文字位元組總量 $\le 32\text{ MiB}$（LRU 驅逐）。空檔與二進位檔的文字成本為零，僅限制位元組無法限制項目數。每次插入前先移除舊鍵，驅逐至項目數小於 4096 且剩餘空間足夠，故插入後兩項上限皆成立。快取於檔案新增、搬移、複製、刪除時主動失效。
 
-**反例（NTFS Racy-Mtime）**：若檔案在寫入後的同一個 NTFS 時間刻度內被原地覆寫為相同位元組長度，`FileIdentity`、`file_size` 與 `last_write_time` 三者皆相同，單純比對 stamp 會回傳舊內容。因此快取強制加入 25 ms 安全視窗（`RACY_FILETIME_WINDOW_TICKS = 250_000`）：凡 `now - last_write_time <= 25ms` 的檔案一律視為可能競爭中，直接從磁碟重讀而不寫入或命中快取。[實作與屬性測試](../../apps/desktop-tauri/src/services/workspace_files.rs) · [檔案時間戳查詢](../../apps/desktop-tauri/src/platform/file_identity.rs)
+**反例（NTFS Racy-Mtime）**：若檔案在寫入後的同一個 NTFS 時間刻度內被原地覆寫為相同位元組長度，`FileIdentity`、`file_size` 與 `last_write_time` 三者皆相同，單純比對 stamp 會回傳舊內容。因此快取強制加入 25 ms 安全視窗（`RACY_FILETIME_WINDOW_TICKS = 250_000`）：凡 `now - last_write_time <= 25ms` 的檔案一律視為可能競爭中，直接從磁碟重讀而不寫入或命中快取。[實作與屬性測試](../../apps/desktop-tauri/src/services/workspace_files.rs) · [檔案時間戳查詢](../../apps/desktop-tauri/src/platform/windows_files.rs)
 
-時間視窗只處理近期寫入。若外部程式將舊檔同長度覆寫，再還原原時間戳，仍可能命中舊資料。對非零時間戳 t，當 now ≤ t 時飽和減法為零，當 now > t 時差值精確，故快取讀寫條件恰為 now > t + 250000（以數學整數計）。邊界測試以 u128 加法驗證。
+只看修改時間時，外部程式可同長度覆寫再還原修改時間。現在另比對同一控制代碼的 ChangeTime，兩個時間都須通過檢查，缺少變更時間時直接重讀。若檔案系統無法區分兩次變更且兩個時間皆相同，仍無法從中證明內容相同。對非零時間戳 t，當 now ≤ t 時飽和減法為零，當 now > t 時差值精確，故快取讀寫條件恰為 now > t + 250000（以數學整數計）。邊界測試以 u128 加法驗證。
 
 **搜尋反例**：以 ASCII 位元組比較時，查詢 k 會漏掉 K。Unicode 小寫轉換不新增或移除 CR、LF，且換行會中斷希臘字母 Σ 的大小寫上下文，因此整份轉換後逐行配對可保留原行號、預覽及逐行小寫搜尋結果。測試使用 K、İ、ΟΣ、雪與混合換行。
 

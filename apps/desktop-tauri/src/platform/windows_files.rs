@@ -136,6 +136,7 @@ pub struct FileStamp {
     pub identity: FileIdentity,
     pub size_bytes: u64,
     pub last_write_time: u64,
+    pub change_time: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -221,11 +222,7 @@ pub fn compute_revision(bytes: &[u8]) -> Revision {
 }
 
 pub fn compute_identity_revision(identity: FileIdentity, bytes: &[u8]) -> Revision {
-    let mut hasher = Sha256::new();
-    hasher.update(b"modutex-rev-v1:");
-    hasher.update(identity.volume_serial.to_le_bytes());
-    hasher.update(identity.file_id.to_le_bytes());
-    hasher.update((bytes.len() as u64).to_le_bytes());
+    let mut hasher = identity_hasher(identity, bytes.len() as u64);
     hasher.update(bytes);
     revision_from_digest(hasher.finalize())
 }
@@ -1028,7 +1025,8 @@ impl TrustedRoot {
             FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
         )?;
         let (id, attrs, _) = query_handle_meta(child.raw())?;
-        if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || id.volume_serial != self.identity.volume_serial
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || id.volume_serial != self.identity.volume_serial
         {
             return Err(FsError::LinkNotAllowed);
         }
@@ -1050,8 +1048,7 @@ impl TrustedRoot {
                     Some(p) => format!("{p}/{}", rec.name),
                     None => rec.name.clone(),
                 };
-                let rel_path =
-                    RelativePath::parse(&rel_str).map_err(|_| FsError::InvalidPath)?;
+                let rel_path = RelativePath::parse(&rel_str).map_err(|_| FsError::InvalidPath)?;
                 if rec.is_dir {
                     if depth + 1 >= MAX_DIRECTORY_DEPTH {
                         return Err(FsError::TreeTooDeep);
@@ -2179,72 +2176,21 @@ fn read_from_handle(
     read_checked_handle(handle, expected_vol, limit, false)
 }
 
-fn hash_from_handle(
-    handle: HANDLE,
-    expected_vol: u64,
-    limit: usize,
-) -> Result<FileDigest, FsError> {
-    let capped_limit = limit.min(MAX_READ_CAP_BYTES);
-    let (identity, attrs, size) = query_handle_meta(handle)?;
-    if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
-        return Err(FsError::IsADirectory);
-    }
-    if identity.volume_serial != expected_vol {
-        return Err(FsError::LinkNotAllowed);
-    }
-    if size > capped_limit as u64 {
-        return Err(FsError::FileTooLarge {
-            size,
-            limit: capped_limit,
-        });
-    }
+fn identity_hasher(identity: FileIdentity, size: u64) -> Sha256 {
     let mut hasher = Sha256::new();
     hasher.update(b"modutex-rev-v1:");
     hasher.update(identity.volume_serial.to_le_bytes());
     hasher.update(identity.file_id.to_le_bytes());
     hasher.update(size.to_le_bytes());
-    let mut chunk = [0u8; 64 * 1024];
-    let mut total = 0usize;
-    loop {
-        let mut read = 0u32;
-        if unsafe {
-            ReadFile(
-                handle,
-                chunk.as_mut_ptr(),
-                chunk.len() as u32,
-                &mut read,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err(map_win32_error(unsafe { GetLastError() }));
-        }
-        if read == 0 {
-            break;
-        }
-        let new_len = total + read as usize;
-        if new_len > capped_limit {
-            return Err(FsError::FileTooLarge {
-                size: new_len as u64,
-                limit: capped_limit,
-            });
-        }
-        hasher.update(&chunk[..read as usize]);
-        total = new_len;
-    }
-    let (after_id, after_attrs, after_size) = query_handle_meta(handle)?;
-    if (after_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
-        || after_id != identity
-        || after_size != total as u64
-        || total as u64 != size
-    {
-        return Err(FsError::StaleWorkspace);
-    }
-    Ok(FileDigest {
-        revision: revision_from_digest(hasher.finalize()),
-        identity,
-        len: total as u64,
-    })
+    hasher
+}
+
+fn hash_from_handle(
+    handle: HANDLE,
+    expected_vol: u64,
+    limit: usize,
+) -> Result<FileDigest, FsError> {
+    stream_checked_handle(handle, expected_vol, limit, false, None)
 }
 
 fn read_checked_handle(
@@ -2253,6 +2199,22 @@ fn read_checked_handle(
     limit: usize,
     require_pdf: bool,
 ) -> Result<ReadOutput, FsError> {
+    let mut bytes = Vec::new();
+    let digest = stream_checked_handle(handle, expected_vol, limit, require_pdf, Some(&mut bytes))?;
+    Ok(ReadOutput {
+        bytes,
+        revision: digest.revision,
+        identity: digest.identity,
+    })
+}
+
+fn stream_checked_handle(
+    handle: HANDLE,
+    expected_vol: u64,
+    limit: usize,
+    require_pdf: bool,
+    mut output: Option<&mut Vec<u8>>,
+) -> Result<FileDigest, FsError> {
     let capped_limit = limit.min(MAX_READ_CAP_BYTES);
     let (identity, attrs, size) = query_handle_meta(handle)?;
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
@@ -2270,9 +2232,9 @@ fn read_checked_handle(
     if require_pdf && size < 5 {
         return Err(FsError::InvalidPath);
     }
-    let initial_cap = (size as usize).min(INITIAL_READ_CAP_BYTES);
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 64 * 1024];
+    let mut hasher = identity_hasher(identity, size);
+    let mut chunk = [0u8; INITIAL_READ_CAP_BYTES];
+    let mut total = 0usize;
     loop {
         let mut read = 0u32;
         if unsafe {
@@ -2287,46 +2249,52 @@ fn read_checked_handle(
         {
             return Err(map_win32_error(unsafe { GetLastError() }));
         }
-        if bytes.is_empty() {
-            if require_pdf && !chunk[..read as usize].starts_with(b"%PDF-") {
-                return Err(FsError::InvalidPath);
-            }
-            bytes.reserve(initial_cap);
+        let part = &chunk[..read as usize];
+        if require_pdf && total == 0 && !part.starts_with(b"%PDF-") {
+            return Err(FsError::InvalidPath);
         }
         if read == 0 {
             break;
         }
-        // The accumulated bytes are capped at 64 MiB and each read at 64 KiB.
-        let new_len = bytes.len() + read as usize;
+        let new_len = total + read as usize;
         if new_len > capped_limit {
             return Err(FsError::FileTooLarge {
                 size: new_len as u64,
                 limit: capped_limit,
             });
         }
-        bytes
-            .try_reserve(read as usize)
-            .map_err(|_| FsError::FileTooLarge {
-                size: new_len as u64,
-                limit: capped_limit,
-            })?;
-        bytes.extend_from_slice(&chunk[..read as usize]);
-        if require_pdf && bytes.len() >= size as usize {
+        if let Some(bytes) = output.as_mut() {
+            bytes
+                .try_reserve(part.len())
+                .map_err(|_| FsError::FileTooLarge {
+                    size: new_len as u64,
+                    limit: capped_limit,
+                })?;
+            bytes.extend_from_slice(part);
+        }
+        hasher.update(part);
+        total = new_len;
+        if require_pdf && total as u64 >= size {
             break;
         }
     }
     let (after_id, after_attrs, after_size) = query_handle_meta(handle)?;
     if (after_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
         || after_id != identity
-        || after_size != bytes.len() as u64
+        || after_size != total as u64
     {
         return Err(FsError::StaleWorkspace);
     }
-    let revision = compute_identity_revision(identity, &bytes);
-    Ok(ReadOutput {
-        bytes,
+    let revision = if size == after_size {
+        revision_from_digest(hasher.finalize())
+    } else {
+        // A buffered read can recompute the length prefix. A digest-only read cannot.
+        compute_identity_revision(identity, output.ok_or(FsError::StaleWorkspace)?)
+    };
+    Ok(FileDigest {
         revision,
         identity,
+        len: after_size,
     })
 }
 
@@ -2468,21 +2436,33 @@ impl TrustedRoot {
             FILE_OPEN,
             FILE_NON_DIRECTORY_FILE,
         )?;
-        let (identity, attrs, size_bytes, last_write_time) =
-            crate::platform::file_identity::query_raw_handle_metadata_with_mtime(file.raw())
-                .map_err(|error| map_win32_error(error.raw_os_error().unwrap_or(1) as u32))?;
-        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            || identity.volume_serial != self.identity.volume_serial
-        {
+        let (identity, attrs, size_bytes) = query_handle_meta(file.raw())?;
+        if identity.volume_serial != self.identity.volume_serial {
             return Err(FsError::LinkNotAllowed);
         }
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
             return Err(FsError::IsADirectory);
         }
+        use windows_sys::Win32::Storage::FileSystem::{FileBasicInfo, FILE_BASIC_INFO};
+        let mut basic = FILE_BASIC_INFO::default();
+        // Unsupported change times disable reuse without blocking ordinary reads.
+        let available = unsafe {
+            GetFileInformationByHandleEx(
+                file.raw(),
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } != 0;
         Ok(FileStamp {
             identity,
             size_bytes,
-            last_write_time,
+            last_write_time: basic.LastWriteTime.max(0) as u64,
+            change_time: if available {
+                basic.ChangeTime.max(0) as u64
+            } else {
+                0
+            },
         })
     }
 
@@ -2501,7 +2481,12 @@ impl TrustedRoot {
             FILE_OPEN,
             FILE_NON_DIRECTORY_FILE,
         )?;
-        read_checked_handle(file.raw(), self.identity.volume_serial, maximum, require_pdf)
+        read_checked_handle(
+            file.raw(),
+            self.identity.volume_serial,
+            maximum,
+            require_pdf,
+        )
     }
 }
 

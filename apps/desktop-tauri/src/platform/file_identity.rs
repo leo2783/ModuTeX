@@ -14,98 +14,35 @@ pub struct FileIdentity {
 }
 
 #[cfg(windows)]
-pub(crate) const FILE_ID_INFO_CLASS: i32 = 18;
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Win32FileIdInfo {
-    pub(crate) volume_serial_number: u64,
-    pub(crate) file_id: [u8; 16],
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Filetime {
-    _low_date_time: u32,
-    _high_date_time: u32,
-}
-
-/// Shared `BY_HANDLE_FILE_INFORMATION` ABI layout for native handle identity
-/// checks in this module and `watch_native`.
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ByHandleFileInformation {
-    pub(crate) file_attributes: u32,
-    _creation_time: Filetime,
-    _last_access_time: Filetime,
-    _last_write_time: Filetime,
-    pub(crate) volume_serial_number: u32,
-    _file_size_high: u32,
-    _file_size_low: u32,
-    _number_of_links: u32,
-    pub(crate) file_index_high: u32,
-    pub(crate) file_index_low: u32,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    pub(crate) fn GetFileInformationByHandle(
-        file: *mut std::ffi::c_void,
-        information: *mut ByHandleFileInformation,
-    ) -> i32;
-    pub(crate) fn GetFileInformationByHandleEx(
-        file: *mut std::ffi::c_void,
-        info_class: i32,
-        information: *mut std::ffi::c_void,
-        buffer_size: u32,
-    ) -> i32;
-}
-
-#[cfg(windows)]
 pub(crate) fn query_raw_handle_metadata(
     raw: *mut std::ffi::c_void,
 ) -> io::Result<(FileIdentity, u32, u64)> {
-    let (identity, attributes, size, _) = query_raw_handle_metadata_with_mtime(raw)?;
-    Ok((identity, attributes, size))
-}
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
+    };
 
-#[cfg(windows)]
-pub(crate) fn query_raw_handle_metadata_with_mtime(
-    raw: *mut std::ffi::c_void,
-) -> io::Result<(FileIdentity, u32, u64, u64)> {
-    use std::mem::zeroed;
-
-    let mut information: ByHandleFileInformation = unsafe { zeroed() };
-    if unsafe { GetFileInformationByHandle(raw, &mut information) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut id_information: Win32FileIdInfo = unsafe { zeroed() };
-    if unsafe {
-        GetFileInformationByHandleEx(
-            raw,
-            FILE_ID_INFO_CLASS,
-            (&mut id_information as *mut Win32FileIdInfo).cast(),
-            std::mem::size_of::<Win32FileIdInfo>() as u32,
-        )
-    } == 0
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: both calls write into the matching, stack-owned Win32 structures.
+    if unsafe { GetFileInformationByHandle(raw, &mut info) } == 0
+        || unsafe {
+            GetFileInformationByHandleEx(
+                raw,
+                FileIdInfo,
+                (&mut id as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
     {
         return Err(io::Error::last_os_error());
     }
-
     let identity = FileIdentity {
-        volume_serial: id_information.volume_serial_number,
-        file_id: u128::from_le_bytes(id_information.file_id),
+        volume_serial: id.VolumeSerialNumber,
+        file_id: u128::from_le_bytes(id.FileId.Identifier),
     };
-    let size =
-        (u64::from(information._file_size_high) << 32) | u64::from(information._file_size_low);
-    let last_write_time = (u64::from(information._last_write_time._high_date_time) << 32)
-        | u64::from(information._last_write_time._low_date_time);
-    Ok((identity, information.file_attributes, size, last_write_time))
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    Ok((identity, info.dwFileAttributes, size))
 }
 
 #[cfg(windows)]
