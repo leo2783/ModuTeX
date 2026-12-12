@@ -12,13 +12,14 @@ use crate::parser::{
     SourceProjection, SyntaxKind, SyntaxNode,
 };
 use crate::pdf_wrap::pdf_wrapped_text;
-use crate::source::{SourceDocument, SourceError, SourceTransaction, SourceUpdate};
+use crate::source::{SourceDocument, SourceError, SourceTransaction};
 use crate::synctex::{SynctexError, SynctexIndex};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::collections::HashMap;
 use std::convert::TryFrom;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -239,11 +240,9 @@ struct SourceChangeInput {
     patches: Vec<SourcePatchInput>,
 }
 
-fn decode_transaction(input: &str) -> Result<SourceTransaction, JsValue> {
-    let input: TransactionInput = decode_json(input, SourceError::Patch)?;
-    let expected_version = json_u64(&input.expected_version, SourceError::Version)?;
-    let mut patches = Vec::with_capacity(input.patches.len());
-    for patch in input.patches {
+fn decode_patches(input: Vec<SourcePatchInput>) -> Result<Vec<SourcePatch>, JsValue> {
+    let mut patches = Vec::with_capacity(input.len());
+    for patch in input {
         patches.push(SourcePatch {
             from: json_usize(&patch.from)?,
             to: json_usize(&patch.to)?,
@@ -251,6 +250,13 @@ fn decode_transaction(input: &str) -> Result<SourceTransaction, JsValue> {
             expected: patch.expected,
         });
     }
+    Ok(patches)
+}
+
+fn decode_transaction(input: &str) -> Result<SourceTransaction, JsValue> {
+    let input: TransactionInput = decode_json(input, SourceError::Patch)?;
+    let expected_version = json_u64(&input.expected_version, SourceError::Version)?;
+    let patches = decode_patches(input.patches)?;
     Ok(SourceTransaction {
         expected_version,
         patches,
@@ -259,15 +265,7 @@ fn decode_transaction(input: &str) -> Result<SourceTransaction, JsValue> {
 
 fn decode_change(input: &str) -> Result<SourceChange, JsValue> {
     let input: SourceChangeInput = decode_json(input, SourceError::Patch)?;
-    let mut patches = Vec::with_capacity(input.patches.len());
-    for patch in input.patches {
-        patches.push(SourcePatch {
-            from: json_usize(&patch.from)?,
-            to: json_usize(&patch.to)?,
-            insert: patch.insert,
-            expected: patch.expected,
-        });
-    }
+    let patches = decode_patches(input.patches)?;
     Ok(SourceChange {
         document_id: input.document_id,
         before_version: json_u64(&input.before_version, SourceError::Version)?,
@@ -419,7 +417,10 @@ impl WasmSourceDocument {
         let update = self.inner.apply(&transaction).map_err(source_error)?;
         ensure_safe_document(&update.document)?;
         ensure_safe_change(&update.change)?;
-        Ok(WasmSourceUpdate { inner: update })
+        Ok(WasmSourceUpdate {
+            document: update.document,
+            change: Rc::new(update.change),
+        })
     }
 
     /// Restore a snapshot from this source while advancing its version.
@@ -440,7 +441,8 @@ impl WasmSourceDocument {
 /// An owned result of `SourceDocument.apply`.
 #[wasm_bindgen(js_name = SourceUpdate)]
 pub struct WasmSourceUpdate {
-    inner: SourceUpdate,
+    document: SourceDocument,
+    change: Rc<SourceChange>,
 }
 
 #[wasm_bindgen(js_class = SourceUpdate)]
@@ -449,7 +451,7 @@ impl WasmSourceUpdate {
     #[wasm_bindgen(getter)]
     pub fn document(&self) -> WasmSourceDocument {
         WasmSourceDocument {
-            inner: self.inner.document.clone(),
+            inner: self.document.clone(),
         }
     }
 
@@ -457,7 +459,7 @@ impl WasmSourceUpdate {
     #[wasm_bindgen(getter)]
     pub fn change(&self) -> WasmSourceChange {
         WasmSourceChange {
-            inner: self.inner.change.clone(),
+            inner: Rc::clone(&self.change),
         }
     }
 }
@@ -465,7 +467,7 @@ impl WasmSourceUpdate {
 /// An owned source change used by position and span mapping.
 #[wasm_bindgen(js_name = SourceChange)]
 pub struct WasmSourceChange {
-    inner: SourceChange,
+    inner: Rc<SourceChange>,
 }
 
 #[wasm_bindgen(js_class = SourceChange)]
@@ -473,8 +475,8 @@ impl WasmSourceChange {
     /// Serialize the actual core `SourceChange` with camelCase field names.
     #[wasm_bindgen(js_name = toJson)]
     pub fn to_json(&self) -> Result<String, JsValue> {
-        ensure_safe_change(&self.inner)?;
-        encode_json(&self.inner)
+        // Validated before the immutable change was shared by WasmSourceUpdate.
+        encode_json(self.inner.as_ref())
     }
 }
 

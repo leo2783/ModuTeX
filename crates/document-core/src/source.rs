@@ -55,62 +55,84 @@ struct Piece {
     to: usize,
 }
 
-// Each compaction removes 127 pieces, amortizing its cost across later edits.
-// The cheapest adjacent window usually keeps a large original segment shared
-// during typing; its copy cost still depends on the selected window's bytes.
+// Keep the public piece count identical to repeated 128-to-1 compactions.
 const MAX_PIECES: usize = 256;
 const COMPACT_PIECES: usize = 128;
 
-fn compact(pieces: &mut Vec<Piece>) -> Result<(), SourceError> {
-    while pieces.len() > MAX_PIECES {
-        let lengths: Vec<usize> = pieces
-            .iter()
-            .map(|piece| {
-                piece
-                    .source
-                    .byte_slice(piece.from, piece.to)
-                    .map(<[u8]>::len)
-                    .ok_or(SourceError::Range)
-            })
-            .collect::<Result<_, _>>()?;
-        let mut window_bytes = lengths[..COMPACT_PIECES]
-            .iter()
-            .try_fold(0usize, |total, length| total.checked_add(*length))
-            .ok_or(SourceError::Range)?;
-        let mut best_start = 0;
-        let mut best_bytes = window_bytes;
-        for end in COMPACT_PIECES..lengths.len() {
-            window_bytes = (window_bytes - lengths[end - COMPACT_PIECES])
-                .checked_add(lengths[end])
-                .ok_or(SourceError::Range)?;
-            if window_bytes < best_bytes {
-                best_start = end + 1 - COMPACT_PIECES;
-                best_bytes = window_bytes;
-            }
-        }
-
-        let end = best_start + COMPACT_PIECES;
-        let mut text = String::with_capacity(best_bytes);
-        for piece in &pieces[best_start..end] {
-            text.push_str(
-                piece
-                    .source
-                    .text_slice(piece.from, piece.to)
-                    .ok_or(SourceError::Range)?,
-            );
-        }
+impl Piece {
+    fn new(text: String) -> Self {
         let source = Arc::new(Segment::new(text));
-        let to = source.utf16_len();
-        pieces.splice(
-            best_start..end,
-            [Piece {
-                source,
-                from: 0,
-                to,
-            }],
-        );
+        Self {
+            from: 0,
+            to: source.utf16_len(),
+            source,
+        }
     }
-    Ok(())
+}
+
+// Borrow inserted strings until the final boundaries are known. Building a
+// Segment for every edit would allocate UTF-16 indexes just to discard them.
+enum Fragment<'a> {
+    Original(Piece),
+    Insert(&'a str),
+}
+
+impl Fragment<'_> {
+    fn text(&self) -> &str {
+        match self {
+            Self::Original(p) => p
+                .source
+                .text_slice(p.from, p.to)
+                .expect("validated boundaries"),
+            Self::Insert(text) => text,
+        }
+    }
+
+    fn into_piece(self) -> Piece {
+        match self {
+            Self::Original(p) => p,
+            Self::Insert(text) => Piece::new(text.to_owned()),
+        }
+    }
+}
+
+fn compact(fragments: Vec<Fragment<'_>>) -> Vec<Piece> {
+    let n = fragments.len();
+    if n <= MAX_PIECES {
+        return fragments.into_iter().map(Fragment::into_piece).collect();
+    }
+
+    let step = COMPACT_PIECES - 1;
+    let count = n - (n - MAX_PIECES).div_ceil(step) * step;
+    // Prefer both edges of large segments so typing keeps their storage shared.
+    let mut edges: Vec<_> = fragments
+        .windows(2)
+        .enumerate()
+        .map(|(i, pair)| (pair[0].text().len().max(pair[1].text().len()), i + 1))
+        .collect();
+    edges.select_nth_unstable_by(count - 1, |a, b| b.cmp(a));
+    edges.truncate(count - 1);
+    edges.sort_unstable_by_key(|&(_, end)| end);
+    edges.push((0, n));
+
+    let mut start = 0;
+    let mut pieces = Vec::with_capacity(count);
+    let mut iter = fragments.into_iter();
+    for (_, end) in edges {
+        let len = end - start;
+        let piece = if len == 1 {
+            iter.next().unwrap().into_piece()
+        } else {
+            let mut text = String::new();
+            for fragment in iter.by_ref().take(len) {
+                text.push_str(fragment.text());
+            }
+            Piece::new(text)
+        };
+        pieces.push(piece);
+        start = end;
+    }
+    pieces
 }
 
 #[cfg(test)]
@@ -128,21 +150,6 @@ pub struct SourceDocument {
     origin: Arc<Origin>,
 }
 
-fn append(target: &mut Vec<Piece>, piece: Piece) {
-    if piece.from == piece.to {
-        return;
-    }
-
-    if let Some(previous) = target.last_mut() {
-        if Arc::ptr_eq(&previous.source, &piece.source) && previous.to == piece.from {
-            previous.to = piece.to;
-            return;
-        }
-    }
-
-    target.push(piece);
-}
-
 impl SourceDocument {
     pub fn open(bytes: &[u8], document_id: String) -> Result<Self, SourceError> {
         Self::open_with_version(bytes, document_id, 0)
@@ -157,18 +164,10 @@ impl SourceDocument {
         let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
         let body = if bom { &bytes[3..] } else { bytes };
         let text = std::str::from_utf8(body).map_err(|_| SourceError::Encoding)?;
-        let source = Arc::new(Segment::new(text.to_owned()));
-        let source_length = source.utf16_len();
-        let pieces = if source_length == 0 {
-            Vec::new()
-        } else {
-            vec![Piece {
-                source,
-                from: 0,
-                to: source_length,
-            }]
-        };
-
+        let pieces = (!text.is_empty())
+            .then(|| Piece::new(text.to_owned()))
+            .into_iter()
+            .collect();
         Self::from_parts(
             pieces,
             profile(text, bom),
@@ -189,26 +188,15 @@ impl SourceDocument {
         let mut byte_length = if profile.bom { 3usize } else { 0usize };
 
         for piece in &pieces {
-            if piece.from > piece.to || piece.to > piece.source.utf16_len() {
-                return Err(SourceError::Range);
-            }
-            let byte_from = piece
+            let bytes = piece
                 .source
-                .byte_boundary(piece.from)
+                .byte_slice(piece.from, piece.to)
                 .ok_or(SourceError::Range)?;
-            let byte_to = piece
-                .source
-                .byte_boundary(piece.to)
-                .ok_or(SourceError::Range)?;
-            if byte_from > byte_to {
-                return Err(SourceError::Range);
-            }
-
             length = length
                 .checked_add(piece.to - piece.from)
                 .ok_or(SourceError::Range)?;
             byte_length = byte_length
-                .checked_add(byte_to - byte_from)
+                .checked_add(bytes.len())
                 .ok_or(SourceError::Range)?;
         }
 
@@ -251,38 +239,18 @@ impl SourceDocument {
         &self.profile
     }
 
-    fn check_range(&self, from: usize, to: usize) -> Result<(), SourceError> {
-        if from > to || to > self.length {
-            return Err(SourceError::Range);
+    fn is_boundary(&self, mut position: usize) -> bool {
+        if position == self.length || position == 0 {
+            return true;
         }
-        Ok(())
-    }
-
-    fn check_boundary(&self, position: usize) -> Result<(), SourceError> {
-        let mut cursor = 0usize;
-
         for piece in &self.pieces {
-            let piece_length = piece.to - piece.from;
-            let end = cursor.checked_add(piece_length).ok_or(SourceError::Range)?;
-            if position >= cursor && position <= end {
-                let local_position = piece
-                    .from
-                    .checked_add(position - cursor)
-                    .ok_or(SourceError::Range)?;
-                piece
-                    .source
-                    .byte_boundary(local_position)
-                    .ok_or(SourceError::Range)?;
-                return Ok(());
+            let len = piece.to - piece.from;
+            if position <= len {
+                return piece.source.byte_boundary(piece.from + position).is_some();
             }
-            cursor = end;
+            position -= len;
         }
-
-        if position == self.length {
-            Ok(())
-        } else {
-            Err(SourceError::Range)
-        }
+        false
     }
 
     fn visit_range(
@@ -312,24 +280,32 @@ impl SourceDocument {
         }
     }
 
-    fn append_range(&self, target: &mut Vec<Piece>, from: usize, to: usize) {
+    fn append_range(&self, target: &mut Vec<Fragment<'_>>, from: usize, to: usize) {
         self.visit_range(from, to, |source, from, to| {
-            append(
-                target,
-                Piece {
-                    source: Arc::clone(source),
-                    from,
-                    to,
-                },
-            );
+            if let Some(Fragment::Original(previous)) = target.last_mut() {
+                if Arc::ptr_eq(&previous.source, source) && previous.to == from {
+                    previous.to = to;
+                    return;
+                }
+            }
+            target.push(Fragment::Original(Piece {
+                source: Arc::clone(source),
+                from,
+                to,
+            }));
         });
     }
 
     pub fn read(&self, from: usize, to: usize) -> Result<String, SourceError> {
-        self.check_range(from, to)?;
-        self.check_boundary(from)?;
-        self.check_boundary(to)?;
-
+        if from > to || to > self.length || !self.is_boundary(from) {
+            return Err(SourceError::Range);
+        }
+        if from == to {
+            return Ok(String::new());
+        }
+        if !self.is_boundary(to) {
+            return Err(SourceError::Range);
+        }
         let mut result = String::new();
         self.visit_range(from, to, |source, start, end| {
             result.push_str(
@@ -380,10 +356,7 @@ impl SourceDocument {
         let mut previous_patch: Option<(usize, usize)> = None;
 
         for candidate in &transaction.patches {
-            self.check_range(candidate.from, candidate.to)?;
-            self.check_boundary(candidate.from)?;
-            self.check_boundary(candidate.to)?;
-
+            let existing = self.read(candidate.from, candidate.to)?;
             if let Some((previous_from, previous_to)) = previous_patch {
                 if candidate.from <= previous_from || candidate.from < previous_to {
                     return Err(SourceError::Patch);
@@ -391,7 +364,6 @@ impl SourceDocument {
             }
             previous_patch = Some((candidate.from, candidate.to));
 
-            let existing = self.read(candidate.from, candidate.to)?;
             if let Some(expected) = candidate.expected.as_deref() {
                 if expected != existing {
                     return Err(SourceError::Content);
@@ -402,53 +374,34 @@ impl SourceDocument {
             }
         }
 
-        if active.is_empty() {
-            return Ok(SourceUpdate {
-                document: self.clone(),
-                change: SourceChange {
-                    document_id: self.document_id.clone(),
-                    before_version: self.version,
-                    after_version: self.version,
-                    old_length: self.length,
-                    new_length: self.length,
-                    patches: Vec::new(),
-                },
-            });
-        }
+        let document = if active.is_empty() {
+            self.clone()
+        } else {
+            let next_version = self.next_version()?;
+            let mut pieces = Vec::new();
+            let mut cursor = 0usize;
 
-        let next_version = self.next_version()?;
-        let mut pieces = Vec::new();
-        let mut cursor = 0usize;
+            for patch in &active {
+                self.append_range(&mut pieces, cursor, patch.from);
 
-        for patch in &active {
-            self.append_range(&mut pieces, cursor, patch.from);
-
-            if !patch.insert.is_empty() {
-                let source = Arc::new(Segment::new(patch.insert.clone()));
-                let inserted_length = source.utf16_len();
-                append(
-                    &mut pieces,
-                    Piece {
-                        source,
-                        from: 0,
-                        to: inserted_length,
-                    },
-                );
+                if !patch.insert.is_empty() {
+                    pieces.push(Fragment::Insert(&patch.insert));
+                }
+                cursor = patch.to;
             }
-            cursor = patch.to;
-        }
 
-        self.append_range(&mut pieces, cursor, self.length);
+            self.append_range(&mut pieces, cursor, self.length);
 
-        compact(&mut pieces)?;
+            let pieces = compact(pieces);
 
-        let document = Self::from_parts(
-            pieces,
-            self.profile.clone(),
-            self.document_id.clone(),
-            next_version,
-            Arc::clone(&self.origin),
-        )?;
+            Self::from_parts(
+                pieces,
+                self.profile.clone(),
+                self.document_id.clone(),
+                next_version,
+                Arc::clone(&self.origin),
+            )?
+        };
         let change = SourceChange {
             document_id: self.document_id.clone(),
             before_version: self.version,
@@ -467,12 +420,9 @@ impl SourceDocument {
             return Err(SourceError::Origin);
         }
 
-        Self::from_parts(
-            snapshot.pieces.clone(),
-            self.profile.clone(),
-            self.document_id.clone(),
-            self.next_version()?,
-            Arc::clone(&self.origin),
-        )
+        Ok(Self {
+            version: self.next_version()?,
+            ..snapshot.clone()
+        })
     }
 }

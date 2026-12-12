@@ -64,9 +64,7 @@ impl Segment {
     }
 
     pub(crate) fn byte_slice(&self, from: usize, to: usize) -> Option<&[u8]> {
-        let byte_from = self.byte_boundary(from)?;
-        let byte_to = self.byte_boundary(to)?;
-        self.text.as_bytes().get(byte_from..byte_to)
+        self.text_slice(from, to).map(str::as_bytes)
     }
 }
 

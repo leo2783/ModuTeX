@@ -158,19 +158,14 @@ function wrapSourceDocument(handle: WasmSourceDocument, profile?: SourceProfile)
 }
 
 function parseChange(json: string): SourceChange {
-	const value = JSON.parse(json) as {
-		documentId: string;
-		beforeVersion: number;
-		afterVersion: number;
-		oldLength: number;
-		newLength: number;
-		patches: Array<{ from: number; to: number; insert: string; expected?: string | null }>;
-	};
-	const patches = value.patches.map((patch) => {
-		const { expected, ...plain } = patch;
-		return expected == null ? plain : { ...plain, expected };
-	});
-	return freezeTree({ ...value, patches }) as SourceChange;
+	const change = JSON.parse(json) as SourceChange;
+	for (const patch of change.patches) {
+		// The wire format uses null for an absent expectation. Patch fields are scalars.
+		if (patch.expected == null) Reflect.deleteProperty(patch, 'expected');
+		Object.freeze(patch);
+	}
+	Object.freeze(change.patches);
+	return Object.freeze(change);
 }
 
 function changeJson(change: SourceChange): string {

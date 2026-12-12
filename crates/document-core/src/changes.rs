@@ -77,14 +77,7 @@ pub fn map_position(
             .checked_add(inserted_length)
             .ok_or(SourceError::Range)?;
 
-        if position == patch.from {
-            return Ok(match bias {
-                Bias::Before => mapped_patch_start,
-                Bias::After => mapped_patch_end,
-            });
-        }
-
-        if position < patch.to {
+        if position == patch.from || position < patch.to {
             return Ok(match bias {
                 Bias::Before => mapped_patch_start,
                 Bias::After => mapped_patch_end,

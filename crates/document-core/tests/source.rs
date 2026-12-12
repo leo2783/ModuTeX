@@ -311,21 +311,23 @@ fn long_typing_keeps_pieces_bounded_and_preserves_unicode_snapshots() {
 }
 
 #[test]
-fn one_large_transaction_also_keeps_pieces_bounded() {
-    let original = "a".repeat(800);
-    let initial = open(&original, "many-patches");
-    let update = initial
-        .apply(&SourceTransaction {
+fn batch_compaction_preserves_bytes_counts_and_original_coordinates() {
+    for count in [1, 127, 128, 129, 191, 192, 255, 256, 800, 10_000] {
+        let unit = "𠀀\r\n";
+        let original = format!("\u{feff}{}", unit.repeat(count));
+        let initial = open(&original, "many-patches");
+        let tx = SourceTransaction {
             expected_version: 0,
-            patches: (0..800)
-                .map(|position| patch(position, position, "中", Some("")))
-                .collect(),
-        })
-        .expect("many ordered insertions");
-
-    assert!(update.document.piece_count() <= 256);
-    assert_eq!(update.document.text(), "中a".repeat(800));
-    assert_eq!(update.document.version(), 1);
-    assert_eq!(update.change.patches.len(), 800);
-    assert_eq!(initial.text(), original);
+            patches: (0..count).map(|i| patch(i * 4, i * 4, "中", Some(""))).collect(),
+        };
+        let update = initial.apply(&tx).unwrap();
+        let mut pieces = 2 * count;
+        while pieces > 256 { pieces -= 127; }
+        assert_eq!(update.document.piece_count(), pieces);
+        assert_eq!(update.document.to_bytes(), format!("\u{feff}{}", "中𠀀\r\n".repeat(count)).as_bytes());
+        assert_eq!(update.document.version(), 1);
+        assert_eq!(update.change.patches, tx.patches);
+        assert_eq!(initial.to_bytes(), original.as_bytes());
+        assert_eq!(update.document.restore(&initial, 1).unwrap().to_bytes(), original.as_bytes());
+    }
 }
