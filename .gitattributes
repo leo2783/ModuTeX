@@ -4,9 +4,6 @@
 # NSIS license page is a classic edit control, needs CRLF to render line breaks
 build/license.txt -text
 
-# Official Draw.io bytes include intentional CRLF/trailing whitespace; keep the retained webapp raw.
-vendor/drawio/src/main/webapp/** -text whitespace=-trailing-space,-space-before-tab
-
 # Keep the reviewed Tectonic Windows executable byte-identical in the Git index.
 vendor/tectonic/windows-x64/tectonic.exe -text
 

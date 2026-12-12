@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original ModuTeX tool; licensing scope is recorded in ../../LICENSING.md.
 
-const ARTIFACT_IDS = ['drawio-offline', 'tectonic-windows-x64'];
+const ARTIFACT_IDS = ['tectonic-windows-x64'];
 const MANIFEST_FIELDS = ['artifacts', 'schemaVersion'];
 const ARTIFACT_FIELDS = [
 	'archive',
@@ -13,14 +13,6 @@ const ARTIFACT_FIELDS = [
 	'version'
 ];
 const ARTIFACT_POLICIES = {
-	'drawio-offline': {
-		version: '31.1.8',
-		archive: 'drawio-31.1.8.zip',
-		sha256: 'f315069ca6b326083b9f9b8dadfc8dbd29f4c2ef78c8e346c3f0f2e99a0603f7',
-		license: 'Apache-2.0',
-		url: 'https://github.com/jgraph/drawio/archive/refs/tags/v31.1.8.zip',
-		provenance: 'https://github.com/jgraph/drawio/releases/tag/v31.1.8'
-	},
 	'tectonic-windows-x64': {
 		version: '0.17.0',
 		archive: 'tectonic-0.17.0-x86_64-pc-windows-msvc.zip',

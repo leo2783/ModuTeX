@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,63 +13,9 @@ import {
 	verifyArchiveDirectory,
 	verifyCachedArtifact
 } from '../../../scripts/vendor/vendor-artifact.mjs';
-import {
-	DRAWIO_RETAINED_BYTES,
-	DRAWIO_RETAINED_FILE_COUNT,
-	DRAWIO_RETAINED_TREE_SHA256,
-	verifyDrawioInstallation
-} from '../../../scripts/verify-vendor.mjs';
 
 const node = process.execPath;
 const cli = fileURLToPath(new URL('../../../scripts/verify-vendor.mjs', import.meta.url));
-const repositoryRoot = fileURLToPath(new URL('../../..', import.meta.url));
-const vendorManifest = JSON.parse(await readFile(join(repositoryRoot, 'vendor', 'vendor-lock.json'), 'utf8'));
-
-const readStagedVendorBlobs = () => {
-	const listing = spawnSync('git', ['ls-files', '--stage', '--', 'vendor/drawio'], {
-		encoding: 'utf8'
-	});
-	assert.equal(listing.status, 0, listing.stderr);
-	const rows = listing.stdout
-		.trim()
-		.split(/\r?\n/)
-		.filter(Boolean)
-		.map((line) => {
-			const match = /^(\d+) ([0-9a-f]{40}) (\d+)\t(.+)$/.exec(line);
-			assert.ok(match, `unexpected git ls-files --stage row: ${line}`);
-			return { mode: match[1], oid: match[2], stage: match[3], path: match[4] };
-		});
-	assert.ok(rows.length > 3000, 'staged Draw.io inventory is unexpectedly small');
-
-	const batch = spawnSync(
-		'git',
-		['cat-file', '--batch'],
-		{
-			input: `${rows.map(({ oid }) => oid).join('\n')}\n`,
-			encoding: null,
-			maxBuffer: 256 * 1024 * 1024
-		}
-	);
-	assert.equal(batch.status, 0, batch.error?.message ?? batch.stderr?.toString());
-	assert.ok(Buffer.isBuffer(batch.stdout));
-	const blobs = new Map();
-	let offset = 0;
-	for (const row of rows) {
-		const headerEnd = batch.stdout.indexOf(0x0a, offset);
-		assert.notEqual(headerEnd, -1, `missing cat-file header for ${row.path}`);
-		const [oid, type, sizeText] = batch.stdout.subarray(offset, headerEnd).toString('ascii').split(' ');
-		assert.equal(oid, row.oid);
-		assert.equal(type, 'blob');
-		const size = Number(sizeText);
-		const contentStart = headerEnd + 1;
-		const contentEnd = contentStart + size;
-		assert.ok(contentEnd < batch.stdout.length + 1);
-		blobs.set(row.path, Buffer.from(batch.stdout.subarray(contentStart, contentEnd)));
-		assert.equal(batch.stdout[contentEnd], 0x0a, `missing cat-file separator for ${row.path}`);
-		offset = contentEnd + 1;
-	}
-	return rows.map((row) => ({ ...row, content: blobs.get(row.path) }));
-};
 
 const fixtureEntry = async (archive, bytes) => ({
 	version: '1.2.3',
@@ -90,16 +35,16 @@ async function temporaryDirectory(t, prefix) {
 
 test('rejects a deliberate byte-level hash mismatch without leaking its directory', async (t) => {
 	const directory = await temporaryDirectory(t, 'modutex-vendor-mismatch-');
-	const archive = 'drawio-31.1.8.zip';
+	const archive = 'tectonic-0.17.0-x86_64-pc-windows-msvc.zip';
 	await writeFile(join(directory, archive), Buffer.from('deliberately wrong archive bytes'));
 
 	await assert.rejects(
-		verifyArchiveDirectory('drawio-offline', {
+		verifyArchiveDirectory('tectonic-windows-x64', {
 			archive,
-			sha256: 'f315069ca6b326083b9f9b8dadfc8dbd29f4c2ef78c8e346c3f0f2e99a0603f7'
+			sha256: 'f61ce51f0b0ade1015b7de7ef368541c5424e9756ecbd0d7af97d6d48030845f'
 		}, directory),
 		(error) => {
-			assert.match(error.message, /drawio-offline: SHA-256 mismatch/);
+			assert.match(error.message, /tectonic-windows-x64: SHA-256 mismatch/);
 			assert.doesNotMatch(error.message, new RegExp(directory.replaceAll('\\', '\\\\')));
 			return true;
 		}
@@ -190,12 +135,12 @@ test('rejects archive junctions', async (t) => {
 
 test('CLI mismatch exits nonzero and never prints the absolute archive directory', async (t) => {
 	const directory = await temporaryDirectory(t, 'modutex-vendor-cli-');
-	await writeFile(join(directory, 'drawio-31.1.8.zip'), Buffer.from('wrong'));
-	const result = spawnSync(node, [cli, '--archive-dir', directory, '--artifact', 'drawio-offline'], {
+	await writeFile(join(directory, 'tectonic-0.17.0-x86_64-pc-windows-msvc.zip'), Buffer.from('wrong'));
+	const result = spawnSync(node, [cli, '--archive-dir', directory, '--artifact', 'tectonic-windows-x64'], {
 		encoding: 'utf8'
 	});
 	assert.notEqual(result.status, 0);
-	assert.match(result.stderr, /drawio-offline: SHA-256 mismatch/);
+	assert.match(result.stderr, /tectonic-windows-x64: SHA-256 mismatch/);
 	assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(directory.replaceAll('\\', '\\\\')));
 });
 
@@ -208,7 +153,7 @@ test('CLI rejects ambiguous and incomplete directory modes', async (t) => {
 	assert.notEqual(ambiguous.status, 0);
 	assert.match(ambiguous.stderr, /--download requires --cache-dir/);
 
-	const missing = spawnSync(node, [cli, '--artifact', 'drawio-offline'], { encoding: 'utf8' });
+	const missing = spawnSync(node, [cli, '--artifact', 'tectonic-windows-x64'], { encoding: 'utf8' });
 	assert.notEqual(missing.status, 0);
 	assert.match(missing.stderr, /at least one verification directory is required/);
 });
@@ -226,89 +171,4 @@ test('CLI never reflects an absolute path passed as an invalid option or artifac
 	);
 	assert.notEqual(invalidArtifact.status, 0);
 	assert.doesNotMatch(invalidArtifact.stderr, new RegExp(sensitivePath.replaceAll('\\', '\\\\')));
-});
-
-test('verifies the retained Draw.io webapp and notices', async () => {
-	const report = await verifyDrawioInstallation(repositoryRoot, vendorManifest.artifacts['drawio-offline']);
-	assert.equal(report.version, '31.1.8');
-	assert.equal(report.files, DRAWIO_RETAINED_FILE_COUNT);
-	assert.equal(report.bytes, DRAWIO_RETAINED_BYTES);
-	assert.equal(report.sha256, DRAWIO_RETAINED_TREE_SHA256);
-});
-
-test('staged Draw.io inventory preserves the reviewed raw-byte digest', () => {
-	const rows = readStagedVendorBlobs();
-	const hash = createHash('sha256');
-	let bytes = 0;
-	for (const row of rows
-		.filter(({ path }) => path.startsWith('vendor/drawio/'))
-		.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))) {
-		const relativePath = row.path.slice('vendor/drawio/'.length);
-		const length = Buffer.alloc(8);
-		length.writeBigUInt64BE(BigInt(row.content.length));
-		hash.update(Buffer.from(relativePath, 'utf8'));
-		hash.update(Buffer.from([0]));
-		hash.update(length);
-		hash.update(row.content);
-		bytes += row.content.length;
-	}
-	assert.equal(rows.length, DRAWIO_RETAINED_FILE_COUNT);
-	assert.equal(bytes, DRAWIO_RETAINED_BYTES);
-	assert.equal(hash.digest('hex'), DRAWIO_RETAINED_TREE_SHA256);
-
-	const representative = spawnSync(
-		'git',
-		['ls-files', '--eol', '--', 'vendor/drawio/src/main/webapp/js/diagramly/GraphViewer.js'],
-		{ encoding: 'utf8' }
-	);
-	assert.equal(representative.status, 0, representative.stderr);
-	assert.match(representative.stdout, /i\/crlf\s+w\/crlf\s+attr\/\-text/);
-});
-
-test('rejects recovered Draw.io server content outside the static webapp boundary', async (t) => {
-	const temporaryRoot = await temporaryDirectory(t, 'modutex-drawio-retention-');
-	const serverFile = join(temporaryRoot, 'vendor', 'drawio', 'src', 'main', 'server', 'blocked.java');
-	await mkdir(resolve(serverFile, '..'), { recursive: true });
-	await writeFile(serverFile, 'server content must never be retained');
-
-	await assert.rejects(
-		verifyDrawioInstallation(temporaryRoot, { version: '31.1.8' }),
-		/drawio: retained tree escapes static webapp \(src\/main\/server\/blocked\.java\)/
-	);
-});
-
-test('fails closed for server/runtime metadata and secret-bearing paths', async (t) => {
-	const forbiddenPaths = [
-		['src', 'main', 'webapp', 'WEB-INF', 'web.xml'],
-		['src', 'main', 'webapp', 'META-INF', 'MANIFEST.MF'],
-		['src', 'main', 'webapp', 'runtime', 'blocked.jar'],
-		['src', 'main', 'webapp', 'server', 'runtime.js'],
-		['src', 'main', 'webapp', 'config', 'client_secret'],
-		['src', 'main', 'webapp', 'config', 'cloud_convert_api_key']
-	];
-	for (const relativeParts of forbiddenPaths) {
-		const temporaryRoot = await temporaryDirectory(t, 'modutex-drawio-forbidden-');
-		const forbiddenFile = join(temporaryRoot, 'vendor', 'drawio', ...relativeParts);
-		await mkdir(resolve(forbiddenFile, '..'), { recursive: true });
-		await writeFile(forbiddenFile, 'must never be retained');
-
-		await assert.rejects(
-			verifyDrawioInstallation(temporaryRoot, { version: '31.1.8' }),
-			(error) => {
-				assert.match(error.message, /drawio: forbidden (?:WEB-INF content|META-INF content|JAR content|server content|secret\/config content) in retained tree/);
-				assert.match(error.message, new RegExp(relativeParts.join('\\/')));
-				return true;
-			}
-		);
-	}
-});
-
-test('Draw.io server paths do not inherit the retained webapp whitespace exemption', () => {
-	const serverAttribute = spawnSync(
-		'git',
-		['check-attr', 'whitespace', '--', 'vendor/drawio/src/main/server/blocked.java'],
-		{ encoding: 'utf8' }
-	);
-	assert.equal(serverAttribute.status, 0, serverAttribute.stderr);
-	assert.match(serverAttribute.stdout, /vendor\/drawio\/src\/main\/server\/blocked\.java: whitespace: unspecified/);
 });
