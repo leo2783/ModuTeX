@@ -809,11 +809,16 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 	// cross-block transactions keep the conservative full scan below.
 	let sparseLengthEdit = transaction.steps.length > 0 &&
 		transaction.doc.content.size !== transaction.before.content.size;
+	let earliestPriorStep = Infinity, descending = true;
 	transaction.steps.forEach((step, ordinal) => {
+		let earliest = earliestPriorStep;
 		let hasRange = false;
 		step.getMap().forEach((from, to) => {
+			if (hasRange || to >= earliestPriorStep) descending = false;
 			hasRange = true;
-			for (let previous = ordinal - 1; previous >= 0; previous--) {
+			earliest = Math.min(earliest, from);
+			// A disjoint step strictly to the left is unchanged by every prior inverse.
+			for (let previous = to < earliestPriorStep ? -1 : ordinal - 1; previous >= 0; previous--) {
 				const inverse = transaction.mapping.maps[previous]!.invert();
 				from = inverse.map(from, -1); to = inverse.map(to, 1);
 			}
@@ -840,6 +845,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 				group.ranges.push(range);
 			} else localRanges.set(index, { start: blockStart, ranges: [range] });
 		});
+		earliestPriorStep = earliest;
 		if (!hasRange) sparseLengthEdit = false;
 	});
 	if (!localRanges.size) sparseLengthEdit = false;
@@ -848,7 +854,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 		actual: readonly { from: number; to: number }[]) => {
 		const anchoredBefore = projectedBlockAt(projection, index);
 		if (before.eq(after)) return;
-		if (before.type !== after.type || JSON.stringify(before.attrs) !== JSON.stringify(after.attrs) || before.type.name !== 'source_block') throw new Error('VISUAL_STRUCTURE');
+		if (before.type !== after.type || (before.attrs !== after.attrs && JSON.stringify(before.attrs) !== JSON.stringify(after.attrs)) || before.type.name !== 'source_block') throw new Error('VISUAL_STRUCTURE');
 		// Inline atoms occupy one PM position even though textContent omits them.
 		const oldText = before.textBetween(0, before.content.size, '', '\ufffc'), nextText = after.textBetween(0, after.content.size, '', '\ufffc');
 		let from = 0, oldTo = oldText.length, newTo = nextText.length;
@@ -857,8 +863,11 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 		if (actual.length) {
 			from = Math.min(...actual.map((range) => range.from)) - oldStart;
 			oldTo = Math.max(...actual.map((range) => range.to)) - oldStart;
-			const newFrom = transaction.mapping.map(oldStart + from, -1) - newStart;
-			newTo = transaction.mapping.map(oldStart + oldTo, 1) - newStart;
+			// For descending disjoint edits confined to blocks, the prefix and suffix
+			// are untouched. Other blocks shift both the block and its endpoints equally.
+			const local = sparseLengthEdit && descending;
+			const newFrom = local ? from : transaction.mapping.map(oldStart + from, -1) - newStart;
+			newTo = local ? oldTo + nextText.length - oldText.length : transaction.mapping.map(oldStart + oldTo, 1) - newStart;
 			if (newFrom !== from || oldText.slice(0, from) !== nextText.slice(0, from) || oldText.slice(oldTo) !== nextText.slice(newTo)) throw new Error('VISUAL_MAPPING');
 		}
 		while (from > 0 && (!scalarBoundary(oldText, from) || !scalarBoundary(nextText, from))) from--;
@@ -929,7 +938,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 			const before = transaction.before.child(index), after = transaction.doc.child(index);
 			// The PM node boundary is outside text-block edits; mapping it gives
 			// the current content start without walking preceding siblings.
-			const newStart = transaction.mapping.map(group.start - 1, 1) + 1;
+			const newStart = descending ? group.start : transaction.mapping.map(group.start - 1, 1) + 1;
 			processBlock(index, group.start, newStart, before, after, group.ranges);
 		}
 	} else {
@@ -1002,20 +1011,36 @@ export function advanceVisual(
 	const change: SourceChange = { documentId: source.documentId, beforeVersion: source.version, afterVersion: next.version,
 		oldLength: source.length, newLength: next.length, patches };
 	let delta = 0;
-	for (const patch of patches) {
+	const shifts = [0];
+	for (const [index, patch] of patches.entries()) {
+		const previous = patches[index - 1];
+		if (patch.from < 0 || patch.to < patch.from || patch.to > source.length ||
+			(previous && (previous.from >= patch.from || previous.to > patch.from))) throw new Error('VISUAL_RECEIPT');
 		if (next.read(patch.from + delta, patch.from + delta + patch.insert.length) !== patch.insert) throw new Error('VISUAL_RECEIPT');
 		delta += patch.insert.length - (patch.to - patch.from);
+		shifts.push(delta);
 	}
 	if (next.length !== source.length + delta) throw new Error('VISUAL_RECEIPT');
 	const firstPatch = patches[0], lastPatch = patches.at(-1);
 	const mapAnchor = (position: number, bias: 'before' | 'after') => {
-		if (Number.isSafeInteger(position) && position >= 0 && position <= change.oldLength) {
-			if (!firstPatch || position < firstPatch.from) return position;
-			if (lastPatch && position > lastPatch.to) return position + delta;
+		if (!Number.isSafeInteger(position) || position < 0 || position > change.oldLength) {
+			return mapPosition(change, position, bias);
 		}
-		return mapPosition(change, position, bias);
+		// Upper bound on patch starts. At a shared endpoint the next patch owns the bias.
+		let lo = 0, hi = patches.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (patches[mid]!.from <= position) lo = mid + 1;
+			else hi = mid;
+		}
+		const patch = patches[lo - 1];
+		if (patch && (position === patch.from || position < patch.to)) {
+			return patch.from + shifts[lo - 1]! + (bias === 'after' ? patch.insert.length : 0);
+		}
+		return position + shifts[lo]!;
 	};
-	const separatedEnd = patches.some((patch) => !edits.some((edit) => edit.patch === patch));
+	// Only the final patch can be replaced or appended by prepareVisualEdit.
+	const separatedEnd = !!lastPatch && !edits.some(edit => edit.patch === lastPatch);
 	const childCount = transaction.doc.childCount;
 	const byIndex = new Map<number, BlockEdit[]>();
 	let firstEditedIndex = childCount;

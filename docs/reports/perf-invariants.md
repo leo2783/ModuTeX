@@ -35,9 +35,34 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 編輯後的來源位置
 
-令舊文件長度為 $N$，新文件長度為 $N+D$。對已通過來源交易檢查、依舊座標排序且互不重疊的編輯，$D$ 等於各筆插入與刪除的 UTF-16 長度差總和。嚴格位於第一筆編輯前的合法位置保有原座標，因為它前面的字元完整保留。嚴格位於最後一筆編輯後的位置 $p$ 會移至 $p+D$，因為所有長度差都出現在它之前。端點可能因游標偏向而有兩種映射，仍交由文件核心處理。[位置映射](../../apps/frontend/src/features/visual-editor/schema.ts)
+令 $D_i$ 為前 $i$ 筆修補的 UTF-16 插入長度減刪除長度總和，$D_0=0$。每個修補起點嚴格遞增，區間不重疊。對合法位置 $p$，二分搜尋求得起點不大於 $p$ 的修補數 $i$。若 $i=0$，位置不變。若 $p$ 等於第 $i$ 筆起點或仍在該修補內，起點加 $D_{i-1}$ 即為左偏結果，右偏再加該筆插入長度。其他情況下前 $i$ 筆全在 $p$ 之前，結果為 $p+D_i$。此分支順序與 [Rust 映射](../../crates/document-core/src/changes.rs) 相同。反例是相鄰修補共用端點，將端點歸給前一筆會漏掉下一筆的右偏移量。
+
+[視覺編輯器](../../apps/frontend/src/features/visual-editor/schema.ts) 依序處理由右至左、嚴格分離且各自限於單一文字區塊的步驟時，先前步驟不會改變後續步驟的舊座標。每個區塊修改範圍外的前綴與後綴均不變，故範圍右端只需加該區塊的長度差。若步驟接觸、順序不同或跨區塊，改用一般映射。[正序與逆序屬性測試](../../apps/frontend/tests/editor/history-properties.test.ts) 比對實際來源、完整重解析及儲存格邊界。
 
 同一台機器的 Chrome 對每份文件輸入 20 次交錯的 ASCII 與「雪」，並核對內容與版本。開啟上述位置換算前後，100、500、2,000 個儲存格的同步輸入 p95 分別從 5.8、14.8、62.0 ms 降至 4.6、7.5、44.2 ms。兩次量測均使用此分支已修改的文件核心。計時範圍從派送編輯交易到同步更新返回，尚未涵蓋輸入法、桌面宿主與螢幕繪製。[瀏覽器基準](../../apps/frontend/tests/performance/visual-runtime.ts)
+
+## 大量修補的片段合併
+
+合併前有 $n>256$ 個非空片段。舊迴圈每輪將 128 個片段併成一個，因此第一個不超過上限的數目是 $k=n-127\lceil(n-256)/127\rceil$，且 $130\le k\le256$。新版從 $n-1$ 個分界選出 $k-1$ 個，排序後補上終點 $n$。相鄰分界形成非空、互斥且覆蓋所有片段的分組。依序串接每組不改變任何位元組，原快照由不可變共享片段保留。分界以相鄰片段中較大的位元組長度優先，實際合併位置可與舊版不同。選擇與串接所需時間為 $O(n+k\log k+B)$，其中 $B$ 是被合併的文字位元組數。[實作](../../crates/document-core/src/source.rs) · [BOM、代理對、CRLF 與還原測試](../../crates/document-core/tests/source.rs)
+
+## 批次編輯量測（2026-12-12）
+
+同機 Windows、Node 24.22.1、Rust release，舊版取自 `36bf893`。下表為中位數，單位毫秒。量測後核對內容、快照與片段數，視覺編輯逐塊比對完整重解析。
+
+| 路徑 | 輸入 | 舊版 | 新版 | 倍率 |
+| --- | ---: | ---: | ---: | ---: |
+| Rust apply | 128 筆 | 0.0194 | 0.0205 | 0.95 |
+| Rust apply | 10,000 筆 | 10.095 | 1.035 | 9.75 |
+| Rust apply | 100,000 筆 | 1884.04 | 12.44 | 151.4 |
+| 前端 SourceDocument.apply，含 JSON 與 WASM | 100,000 筆 | 678.20 | 104.23 | 6.51 |
+| 同步視覺編輯 | 1 區塊 | 0.295 | 0.184 | 1.61 |
+| 同步視覺編輯 | 100 區塊 | 20.88 | 1.97 | 10.59 |
+| 同步視覺編輯 | 600 區塊 | 635.77 | 7.95 | 79.98 |
+| 同步視覺編輯 | 1,200 區塊 | 2668.12 | 16.84 | 158.40 |
+| 同步視覺編輯 | 2,000 區塊 | 7551.41 | 27.28 | 276.83 |
+
+- 交易以 n 個 a 為輸入，在每個原座標插入「中」，expected 為空字串。小於 50,000 筆重複 11 次，其他 5 次。Rust 另一次 10 萬筆量測為 1914.21 → 15.12 毫秒。微秒級小交易受計時精度與排程影響，未證實加速。
+- 視覺文件為 article，內文重複 `\par`、換行、`Cell body`、換行。預先建立 ProseMirror 交易，由後往前在每個區塊開頭插入「雪」。計時涵蓋 `prepareVisualEdit`、`source.apply`、`advanceVisual`。最多 100 區塊取 7 次，其餘取 3 次。不含建立交易、首次解析、DOM、繪製或桌面宿主。
 
 ## SyncTeX 頁面索引
 
@@ -88,7 +113,7 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 歷史修復屬性測試對照
 
-截至 5e620a9 的 216 筆提交（含 83 筆 `fix-labelled` 及所有 CI／封裝／授權／測試基礎設施修復）均已完成審查並登錄於 [perf-history.csv](perf-history.csv)，表中包含傳統回歸測試與合併記錄，尚無逐一證明每個歷史錯誤都能讓對應屬性失敗。新增套件如下。
+截至 36bf893 的 220 筆提交（含 84 筆 `fix-labelled` 及所有 CI／封裝／授權／測試基礎設施修復）均已完成審查並登錄於 [perf-history.csv](perf-history.csv)，表中包含傳統回歸測試與合併記錄，尚無逐一證明每個歷史錯誤都能讓對應屬性失敗。新增套件如下。
 
 - **文件核心與 SyncTeX**：[history_properties.rs](../../crates/document-core/tests/history_properties.rs)（解析樹包含與無重疊、前言 `\title`、隨機 UTF-16/CRLF 編輯模型等價性、負寬度 SyncTeX 反向搜尋）
 - **桌面編譯快取與串流雜湊**：[cache.rs](../../apps/desktop-tauri/src/services/compile_service/cache.rs)、[compile_service.rs](../../apps/desktop-tauri/tests/unit/compile_service.rs)、[windows_files.rs](../../apps/desktop-tauri/tests/unit/windows_files.rs)、[workspace_files.rs](../../apps/desktop-tauri/src/services/workspace_files.rs)

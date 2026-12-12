@@ -1,4 +1,8 @@
 commit,kind,subject,coverage,evidence
+36bf893740f2bc6e49c6a3fcb74e6d51c7bbdcec,other,refactor: use windows-sys and owned handles for ConPTY and directory watches,原生終端與監看回歸測試,apps/desktop-tauri/tests/unit/win_conpty.rs; apps/desktop-tauri/tests/unit/watch_native.rs
+b402c9536e2798e4d64cc36ede53a2bf5b548707,fix-labelled,fix: invalidate preserved-mtime search entries and share bounded file reads,同長覆寫與還原時間戳及串流上限屬性通過,apps/desktop-tauri/src/services/workspace_files.rs#workspace_search_caches_unchanged_files_and_invalidates_modified_entries; apps/desktop-tauri/tests/unit/windows_files.rs#streaming_hash_matches_full_read_revision_across_chunk_boundaries
+d5b1b85ae4981af809fae7d3557460b594a3fa47,other,"perf: streamline document editing, compilation and workspace search with regression properties",屬性及元件測試（Windows symlink 測試受限）,apps/frontend/tests/editor/history-properties.test.ts; crates/document-core/tests/history_properties.rs; apps/desktop-tauri/src/services/compile_service/cache.rs
+0db860dcaf0ee915cd7616e7080fa6d2c0deca83,other,chore: remove unused draw.io distribution and simplify vendor checks,第三方套件驗證及封裝測試,tests/scripts/verify-vendor-retained.test.mjs; tests/scripts/verify-tauri-package.test.mjs
 5e620a9a5337c6e59b8288873c5e74ab884441e4,merge,Merge pull request #46 from leo2783/fix/v0.3.2-test-audit,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
 682e7d8cdd9ef0bf0a99549c8407c3996dbd1ade,fix-labelled,fix: update dependencies flagged by CI audits,屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/dependency-security-runtime.test.mjs
 853e55d7a5ce645518441aa182facf47ed67218b,other,test: restore landing coverage and streamline regression suites,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
@@ -66,7 +70,7 @@ ebf6aafe0d8352d06701dc0b08e8a8ac9d4ea1bf,other,test: synchronize terminal descen
 074c5da6d107afd85ee9ca180dd6ea0bd5dc9f97,merge,refactor: integrate frontend editing fixes into dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
 b3d5048cd1b196d7881fa7ecf46a87e7c1d31695,other,test: match current native close dialog actions,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
 4af8cbe429e44dd55d7ea903a98034a19ab8e06e,other,ci: skip only changes confined to docs directory,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
-c006b3aa548badaf693a9304934777e92e0b83dd,fix-labelled,fix: preserve rapid input after visual line breaks,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/line-break.test.ts
+c006b3aa548badaf693a9304934777e92e0b83dd,fix-labelled,fix: preserve rapid input after visual line breaks,18 組輸入與換行屬性通過（覆寫佇列變異會失敗）,apps/frontend/tests/editor/line-break.test.ts
 747712864ed18f0abec0510e75c8601345d9f05c,other,ci: validate all non-documentation branches,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
 3ce50dc97db646df8a366657eefb1a059c965eab,fix-labelled,fix: some problem,屬性測試已通過,crates/document-core/tests/history_properties.rs; apps/frontend/tests/editor/history-properties.test.ts
 4587718f4bd75aea91cff2855c45c59b472d1a5c,merge,refactor: integrate the Tauri migration into dev (#12),合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
@@ -110,7 +114,7 @@ f9191115ed4f943776c4e6dd3ba5acfa3f56b0f5,other,test: remove redundant host asser
 debeee1d4efa959738f2928cacb23f0abcfcd7fb,fix-labelled,fix: preserve editor and preview state during updates,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/pdf/pdf-client-race.test.ts
 97e8c4db80d80aac3da0689974c83c5548fa81b0,fix-labelled,fix: open native PDF documents as files,屬性測試已通過,apps/desktop-tauri/tests/unit/frontend_files.rs; apps/desktop-tauri/tests/unit/windows_files.rs#streaming_hash_matches_full_read_revision_across_chunk_boundaries
 9a76f73391f50c80293efb72d0222eab469628cc,fix-labelled,fix: constrain formatter settings and cleanup,單元測試已通過,apps/desktop-tauri/tests/unit/source_format_settings.rs
-2ca05ff277134b6a07c67c57799e7a91b4b92568,other,perf: bound source document fragments,屬性測試已通過,crates/document-core/tests/history_properties.rs#randomized_edit_sequences_match_reference_string_and_preserve_utf16_boundaries
+2ca05ff277134b6a07c67c57799e7a91b4b92568,other,perf: bound source document fragments,屬性測試已通過,crates/document-core/tests/source.rs#batch_compaction_preserves_bytes_counts_and_original_coordinates; crates/document-core/tests/unit/source_compaction.rs
 fbccc9f3ee1c9c53864e0cdfd9c17b632a85556d,fix-labelled,fix: bound Windows CI runtime prerequisites,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
 f0643505a3f1ccc654820eb4bc96bc0613123220,fix-labelled,fix: isolate native E2E frontend artifact downloads,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/frontend-artifact-download.test.mjs
 d54272a7383241041f511caefab6d747f202aa1a,other,feat: default new documents to two-centimetre margins,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證

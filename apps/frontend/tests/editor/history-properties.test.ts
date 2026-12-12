@@ -329,3 +329,33 @@ test('Property (4563bebf/bd6e6749): math catalog templates are non-empty and tab
 		}
 	}
 });
+
+test('batch edit order preserves visual anchors, Unicode and immutable source receipts', () => {
+	for (const count of [1, 7, 129, 300]) {
+		const source = SourceDocument.open(new TextEncoder().encode(
+			'\\documentclass{article}\r\n\\begin{document}\r\n' + '\\par\r\nCell body\r\n'.repeat(count) + '\\end{document}\r\n'));
+		const visual = projectVisual(source, parseSource(source));
+		const state = EditorState.create({ doc: visual.viewDocument ?? visual.document });
+		const starts: number[] = [];
+		state.doc.forEach((node, offset) => { if (node.textContent === 'Cell body') starts.push(offset + 1); });
+		assert.equal(starts.length, count);
+		for (const reverse of [true, false]) {
+			const tr = state.tr;
+			const edits = starts.map((start, i) => ({ start, text: i % 2 ? '雪' : '𠀀' }));
+			for (const { start, text } of reverse ? edits.reverse() : edits) {
+				const pos = tr.mapping.map(start);
+				tr.insertText(text, pos, pos + 1);
+			}
+			const prepared = prepareVisualEdit(source, visual, tr);
+			const { document, change } = source.apply({ expectedVersion: 0, patches: prepared.patches });
+			const advanced = advanceVisual(source, visual, tr, document, prepared);
+			const eager = projectVisual(document, parseSource(document));
+			let i = 0;
+			assert.equal(document.read(), source.read().replaceAll('Cell body', () => (i++ % 2 ? '雪' : '𠀀') + 'ell body'));
+			assert.ok(advanced.document.eq(eager.document));
+			assert.deepEqual(advanced.cellBounds, eager.cellBounds);
+			assert.ok(Object.isFrozen(change) && Object.isFrozen(change.patches) && change.patches.every(Object.isFrozen));
+			assert.deepEqual(change.patches, prepared.patches);
+		}
+	}
+});
