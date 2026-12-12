@@ -9,197 +9,52 @@ use std::{
     ffi::{c_void, OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Write},
-    mem::{size_of, zeroed},
+    mem::size_of,
     os::windows::{
         ffi::OsStrExt,
-        io::{FromRawHandle, RawHandle},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
     },
     path::{Path, PathBuf},
-    ptr::{null, null_mut, NonNull},
+    ptr::{null, null_mut},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-type Handle = *mut c_void;
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, HANDLE as Handle, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    },
+    Storage::FileSystem::GetShortPathNameW,
+    System::{
+        Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON},
+        JobObjects::{
+            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        Pipes::CreatePipe,
+        Threading::{
+            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+            EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            STARTUPINFOW,
+        },
+    },
+};
 
-const WAIT_OBJECT_0: u32 = 0;
-const WAIT_TIMEOUT: u32 = 258;
-const WAIT_FAILED: u32 = u32::MAX;
-
-const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
-const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
-const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
-const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
-const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
-const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 /// Win32 wide strings are limited to 32,767 UTF-16 code units including NUL.
 const MAX_WIN32_STRING_UTF16: usize = 32_767;
 const MAX_PATH: usize = 260;
-
-// ProcThreadAttributeValue(number, FALSE, TRUE, FALSE).
-const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000d;
-const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Coord {
-    x: i16,
-    y: i16,
-}
-
-#[repr(C)]
-struct StartupInfoW {
-    cb: u32,
-    _lp_reserved: *mut u16,
-    _lp_desktop: *mut u16,
-    _lp_title: *mut u16,
-    _dw_x: u32,
-    _dw_y: u32,
-    _dw_x_size: u32,
-    _dw_y_size: u32,
-    _dw_x_count_chars: u32,
-    _dw_y_count_chars: u32,
-    _dw_fill_attribute: u32,
-    _dw_flags: u32,
-    _w_show_window: u16,
-    _cb_reserved2: u16,
-    _lp_reserved2: *mut u8,
-    _h_std_input: Handle,
-    _h_std_output: Handle,
-    _h_std_error: Handle,
-}
-
-#[repr(C)]
-struct StartupInfoExW {
-    startup_info: StartupInfoW,
-    attribute_list: *mut c_void,
-}
-
-#[repr(C)]
-struct ProcessInformation {
-    process_handle: Handle,
-    thread_handle: Handle,
-    process_id: u32,
-    _thread_id: u32,
-}
-
-#[repr(C)]
-struct JobObjectBasicLimitInformation {
-    _per_process_user_time_limit: i64,
-    _per_job_user_time_limit: i64,
-    limit_flags: u32,
-    _minimum_working_set_size: usize,
-    _maximum_working_set_size: usize,
-    _active_process_limit: u32,
-    _affinity: usize,
-    _priority_class: u32,
-    _scheduling_class: u32,
-}
-
-#[repr(C)]
-struct JobObjectIoCounters {
-    _read_operation_count: u64,
-    _write_operation_count: u64,
-    _other_operation_count: u64,
-    _read_transfer_count: u64,
-    _write_transfer_count: u64,
-    _other_transfer_count: u64,
-}
-
-#[repr(C)]
-struct JobObjectExtendedLimitInformation {
-    basic_limit_information: JobObjectBasicLimitInformation,
-    _io_info: JobObjectIoCounters,
-    _process_memory_limit: usize,
-    _job_memory_limit: usize,
-    _peak_process_memory_used: usize,
-    _peak_job_memory_used: usize,
-}
-
-#[repr(C)]
-struct JobObjectBasicAccountingInformation {
-    _total_user_time: i64,
-    _total_kernel_time: i64,
-    _this_period_total_user_time: i64,
-    _this_period_total_kernel_time: i64,
-    _total_page_fault_count: u32,
-    _total_processes: u32,
-    active_processes: u32,
-    _total_terminated_processes: u32,
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn CloseHandle(handle: Handle) -> i32;
-    fn CreatePipe(
-        read_pipe: *mut Handle,
-        write_pipe: *mut Handle,
-        pipe_attributes: *mut c_void,
-        size: u32,
-    ) -> i32;
-    fn CreatePseudoConsole(
-        size: Coord,
-        input: Handle,
-        output: Handle,
-        flags: u32,
-        pseudo_console: *mut Handle,
-    ) -> i32;
-    fn ResizePseudoConsole(pseudo_console: Handle, size: Coord) -> i32;
-    fn ClosePseudoConsole(pseudo_console: Handle);
-    fn InitializeProcThreadAttributeList(
-        attribute_list: *mut c_void,
-        attribute_count: u32,
-        flags: u32,
-        size: *mut usize,
-    ) -> i32;
-    fn UpdateProcThreadAttribute(
-        attribute_list: *mut c_void,
-        flags: u32,
-        attribute: usize,
-        value: *mut c_void,
-        size: usize,
-        previous_value: *mut c_void,
-        return_size: *mut usize,
-    ) -> i32;
-    fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
-    fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
-    fn SetInformationJobObject(
-        job: Handle,
-        information_class: u32,
-        information: *const c_void,
-        information_length: u32,
-    ) -> i32;
-    fn QueryInformationJobObject(
-        job: Handle,
-        information_class: u32,
-        information: *mut c_void,
-        information_length: u32,
-        return_length: *mut u32,
-    ) -> i32;
-    fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
-    fn CreateProcessW(
-        application_name: *const u16,
-        command_line: *mut u16,
-        process_attributes: *mut c_void,
-        thread_attributes: *mut c_void,
-        inherit_handles: i32,
-        creation_flags: u32,
-        environment: *const c_void,
-        current_directory: *const u16,
-        startup_info: *mut StartupInfoW,
-        process_information: *mut ProcessInformation,
-    ) -> i32;
-    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-    fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
-    fn GetShortPathNameW(lpszLongPath: *const u16, lpszShortPath: *mut u16, cchBuffer: u32) -> u32;
-}
 
 fn win32_error(operation: &str) -> anyhow::Error {
     anyhow!("{operation}: {}", io::Error::last_os_error())
 }
 
-fn pty_coord(size: PtySize) -> Result<Coord> {
+fn pty_coord(size: PtySize) -> Result<COORD> {
     if size.cols == 0
         || size.rows == 0
         || size.cols > i16::MAX as u16
@@ -207,9 +62,9 @@ fn pty_coord(size: PtySize) -> Result<Coord> {
     {
         bail!("invalid ConPTY dimensions {}x{}", size.cols, size.rows);
     }
-    Ok(Coord {
-        x: size.cols as i16,
-        y: size.rows as i16,
+    Ok(COORD {
+        X: size.cols as i16,
+        Y: size.rows as i16,
     })
 }
 
@@ -412,55 +267,15 @@ fn working_directory_for_create_process(path: &Path) -> Result<Vec<u16>> {
     Ok(terminated)
 }
 
-/// A uniquely owned Win32 handle. It is kept private so process termination
-/// remains available only through the Job Object capability.
-#[derive(Debug)]
-struct OwnedHandle(NonNull<c_void>);
-
-// Win32 kernel handles may be transferred between threads; this wrapper owns
-// the handle and closes it exactly once.
-unsafe impl Send for OwnedHandle {}
-unsafe impl Sync for OwnedHandle {}
-
-impl OwnedHandle {
-    unsafe fn from_raw(raw: Handle, operation: &str) -> Result<Self> {
-        let Some(handle) = NonNull::new(raw) else {
-            return Err(win32_error(operation));
-        };
-        if handle.as_ptr() as isize == -1 {
-            bail!("{operation}: API returned an invalid handle");
-        }
-        Ok(Self(handle))
+/// Takes ownership of a successful Win32 call's non-pseudo handle.
+unsafe fn owned_handle(raw: Handle, operation: &str) -> Result<OwnedHandle> {
+    if raw.is_null() {
+        return Err(win32_error(operation));
     }
-
-    /// `CreateProcessW` success guarantees both process and primary-thread
-    /// handles are non-null. This path performs no allocation or fallible work.
-    unsafe fn from_process_creation_success(raw: Handle) -> Self {
-        Self(NonNull::new_unchecked(raw))
+    if raw == INVALID_HANDLE_VALUE {
+        bail!("{operation}: API returned an invalid handle");
     }
-
-    fn as_raw(&self) -> Handle {
-        self.0.as_ptr()
-    }
-
-    fn into_raw(self) -> Handle {
-        let raw = self.0.as_ptr();
-        std::mem::forget(self);
-        raw
-    }
-
-    fn into_file(self) -> File {
-        // The handle was created as one endpoint of a Win32 anonymous pipe.
-        unsafe { File::from_raw_handle(self.into_raw() as RawHandle) }
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.as_raw());
-        }
-    }
+    Ok(OwnedHandle::from_raw_handle(raw))
 }
 
 fn create_pipe() -> Result<(OwnedHandle, OwnedHandle)> {
@@ -479,28 +294,18 @@ fn create_pipe() -> Result<(OwnedHandle, OwnedHandle)> {
         return Err(error);
     }
 
-    let read_pipe = unsafe { OwnedHandle::from_raw(read_pipe, "CreatePipe(read)")? };
-    let write_pipe = unsafe { OwnedHandle::from_raw(write_pipe, "CreatePipe(write)")? };
+    let read_pipe = unsafe { owned_handle(read_pipe, "CreatePipe(read)")? };
+    let write_pipe = unsafe { owned_handle(write_pipe, "CreatePipe(write)")? };
     Ok((read_pipe, write_pipe))
 }
 
 #[derive(Debug)]
-struct PseudoConsole(NonNull<c_void>);
-
-// The Arc owning this handle prevents ClosePseudoConsole from racing its users.
-unsafe impl Send for PseudoConsole {}
-unsafe impl Sync for PseudoConsole {}
-
-impl PseudoConsole {
-    fn as_raw(&self) -> Handle {
-        self.0.as_ptr()
-    }
-}
+struct PseudoConsole(HPCON);
 
 impl Drop for PseudoConsole {
     fn drop(&mut self) {
         unsafe {
-            ClosePseudoConsole(self.as_raw());
+            ClosePseudoConsole(self.0);
         }
     }
 }
@@ -514,15 +319,15 @@ impl JobObject {
     fn create() -> Result<Arc<Self>> {
         let raw = unsafe { CreateJobObjectW(null_mut(), null()) };
         // A private, non-inheritable job is configured before any process exists.
-        let handle = unsafe { OwnedHandle::from_raw(raw, "CreateJobObjectW")? };
-        let mut limits: JobObjectExtendedLimitInformation = unsafe { zeroed() };
-        limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let handle = unsafe { owned_handle(raw, "CreateJobObjectW")? };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         let configured = unsafe {
             SetInformationJobObject(
-                handle.as_raw(),
-                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-                (&limits as *const JobObjectExtendedLimitInformation).cast(),
-                size_of::<JobObjectExtendedLimitInformation>() as u32,
+                handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         };
         if configured == 0 {
@@ -532,27 +337,27 @@ impl JobObject {
     }
 
     fn active_processes(&self) -> io::Result<u32> {
-        let mut information: JobObjectBasicAccountingInformation = unsafe { zeroed() };
+        let mut information = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         let queried = unsafe {
             QueryInformationJobObject(
-                self.handle.as_raw(),
-                JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
-                (&mut information as *mut JobObjectBasicAccountingInformation).cast(),
-                size_of::<JobObjectBasicAccountingInformation>() as u32,
+                self.handle.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut information as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
                 null_mut(),
             )
         };
         if queried == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(information.active_processes)
+        Ok(information.ActiveProcesses)
     }
 
     fn terminate_all(&self, exit_code: u32) -> io::Result<()> {
         if self.active_processes()? == 0 {
             return Ok(());
         }
-        if unsafe { TerminateJobObject(self.handle.as_raw(), exit_code) } != 0 {
+        if unsafe { TerminateJobObject(self.handle.as_raw_handle(), exit_code) } != 0 {
             return Ok(());
         }
 
@@ -642,7 +447,7 @@ impl ProcThreadAttributeList {
             UpdateProcThreadAttribute(
                 result.buffer.as_mut_ptr().cast(),
                 0,
-                PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
                 result.job_handles.as_ptr() as *mut c_void,
                 size_of::<Handle>(),
                 null_mut(),
@@ -658,7 +463,7 @@ impl ProcThreadAttributeList {
             UpdateProcThreadAttribute(
                 result.buffer.as_mut_ptr().cast(),
                 0,
-                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
                 pseudo_console,
                 size_of::<Handle>(),
                 null_mut(),
@@ -712,18 +517,18 @@ impl JobPtySystem {
         let coordinate = pty_coord(size)?;
         let (input_for_console, input_for_host) = create_pipe()?;
         let (output_for_host, output_for_console) = create_pipe()?;
-        let mut raw_console = null_mut();
+        let mut raw_console = 0;
         let result = unsafe {
             CreatePseudoConsole(
                 coordinate,
-                input_for_console.as_raw(),
-                output_for_console.as_raw(),
+                input_for_console.as_raw_handle(),
+                output_for_console.as_raw_handle(),
                 0,
                 &mut raw_console,
             )
         };
         if result < 0 {
-            if !raw_console.is_null() {
+            if raw_console != 0 {
                 unsafe {
                     ClosePseudoConsole(raw_console);
                 }
@@ -733,7 +538,7 @@ impl JobPtySystem {
                 result as u32
             );
         }
-        let Some(raw_console) = NonNull::new(raw_console) else {
+        if raw_console == 0 {
             bail!("CreatePseudoConsole returned a null HPCON");
         };
         let pseudo_console = Arc::new(PseudoConsole(raw_console));
@@ -747,8 +552,8 @@ impl JobPtySystem {
             master: Box::new(ConPtyMaster {
                 pseudo_console: Arc::clone(&pseudo_console),
                 size: Mutex::new(size),
-                input_writer: Mutex::new(Some(input_for_host.into_file())),
-                output_reader: Mutex::new(Some(output_for_host.into_file())),
+                input_writer: Mutex::new(Some(File::from(input_for_host))),
+                output_reader: Mutex::new(Some(File::from(output_for_host))),
             }),
             slave: Some(ConPtySlave { pseudo_console }),
         })
@@ -769,7 +574,7 @@ impl MasterPty for ConPtyMaster {
             .size
             .lock()
             .map_err(|_| anyhow!("ConPTY size mutex poisoned"))?;
-        let result = unsafe { ResizePseudoConsole(self.pseudo_console.as_raw(), coordinate) };
+        let result = unsafe { ResizePseudoConsole(self.pseudo_console.0, coordinate) };
         if result < 0 {
             bail!(
                 "ResizePseudoConsole failed with HRESULT 0x{:08X}",
@@ -851,24 +656,22 @@ impl ConPtySlave {
         // Allocate the Child before process creation. On CreateProcessW success,
         // its native process handle is adopted immediately with no fallible gap.
         let mut child = Box::new(WinChild::before_spawn(Arc::clone(&job)));
-        let mut attributes =
-            ProcThreadAttributeList::new(job.handle.as_raw(), self.pseudo_console.as_raw())?;
-        let mut startup_info: StartupInfoW = unsafe { zeroed() };
-        startup_info.cb = size_of::<StartupInfoExW>() as u32;
-        startup_info._dw_flags = STARTF_USESTDHANDLES;
-        startup_info._h_std_input = INVALID_HANDLE_VALUE;
-        startup_info._h_std_output = INVALID_HANDLE_VALUE;
-        startup_info._h_std_error = INVALID_HANDLE_VALUE;
-        let mut startup_info_ex = StartupInfoExW {
-            startup_info,
-            attribute_list: attributes.as_raw(),
+        let mut attributes = ProcThreadAttributeList::new(
+            job.handle.as_raw_handle(),
+            self.pseudo_console.0 as Handle,
+        )?;
+        let startup_info_ex = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: INVALID_HANDLE_VALUE,
+                hStdOutput: INVALID_HANDLE_VALUE,
+                hStdError: INVALID_HANDLE_VALUE,
+                ..Default::default()
+            },
+            lpAttributeList: attributes.as_raw(),
         };
-        let mut process_information = ProcessInformation {
-            process_handle: null_mut(),
-            thread_handle: null_mut(),
-            process_id: 0,
-            _thread_id: 0,
-        };
+        let mut process_information = PROCESS_INFORMATION::default();
 
         // The host supplies no environment overrides. A null environment pointer
         // preserves CreateProcessW inheritance, including non-Unicode entries.
@@ -884,18 +687,18 @@ impl ConPtySlave {
                 EXTENDED_STARTUPINFO_PRESENT,
                 null(),
                 current_directory.as_ptr(),
-                &mut startup_info_ex.startup_info,
+                &startup_info_ex.StartupInfo,
                 &mut process_information,
             )
         };
         if created == 0 {
             let error = io::Error::last_os_error();
             unsafe {
-                if !process_information.thread_handle.is_null() {
-                    let _ = CloseHandle(process_information.thread_handle);
+                if !process_information.hThread.is_null() {
+                    let _ = CloseHandle(process_information.hThread);
                 }
-                if !process_information.process_handle.is_null() {
-                    let _ = CloseHandle(process_information.process_handle);
+                if !process_information.hProcess.is_null() {
+                    let _ = CloseHandle(process_information.hProcess);
                 }
             }
             return Err(anyhow!("CreateProcessW: {error}"));
@@ -903,14 +706,10 @@ impl ConPtySlave {
 
         // CreateProcessW success guarantees these handles. Adopt both before any
         // cleanup or other operation can fail.
-        let process_handle = unsafe {
-            OwnedHandle::from_process_creation_success(process_information.process_handle)
-        };
-        let thread_handle = unsafe {
-            OwnedHandle::from_process_creation_success(process_information.thread_handle)
-        };
+        let process_handle = unsafe { OwnedHandle::from_raw_handle(process_information.hProcess) };
+        let thread_handle = unsafe { OwnedHandle::from_raw_handle(process_information.hThread) };
         child.process = Some(process_handle);
-        child.process_id = process_information.process_id;
+        child.process_id = process_information.dwProcessId;
         drop(thread_handle);
         drop(attributes);
 
@@ -947,11 +746,11 @@ impl WinChild {
             .process
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "process handle unavailable"))?;
-        match unsafe { WaitForSingleObject(process.as_raw(), 0) } {
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => Ok(None),
             WAIT_OBJECT_0 => {
                 let mut exit_code = 0;
-                if unsafe { GetExitCodeProcess(process.as_raw(), &mut exit_code) } == 0 {
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(Some(exit_code))
@@ -1021,9 +820,7 @@ impl Child for WinChild {
     }
 
     fn as_raw_handle(&self) -> Option<RawHandle> {
-        self.process
-            .as_ref()
-            .map(|process| process.as_raw() as RawHandle)
+        self.process.as_ref().map(AsRawHandle::as_raw_handle)
     }
 }
 

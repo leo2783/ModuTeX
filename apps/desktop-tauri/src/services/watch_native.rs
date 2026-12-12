@@ -821,113 +821,27 @@ pub fn pair_and_coalesce_records(records: &[ParsedNotifyRecord]) -> Vec<WatchBat
 
 #[cfg(windows)]
 mod win32 {
-    use std::os::windows::io::RawHandle;
-
-    pub type Bool = i32;
-    pub const INVALID_HANDLE_VALUE: RawHandle = -1isize as RawHandle;
-
+    pub use windows_sys::Win32::{
+        Foundation::{
+            DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_IO_PENDING,
+            ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+            WAIT_TIMEOUT,
+        },
+        Storage::FileSystem::{
+            GetFileType, ReadDirectoryChangesW, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK,
+        },
+        System::{
+            Threading::{CreateEventW, GetCurrentProcess, ResetEvent, SetEvent, WaitForMultipleObjects},
+            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED as Overlapped},
+        },
+    };
     #[cfg(test)]
-    pub const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
-    #[cfg(test)]
-    pub const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
-    #[cfg(test)]
-    pub const SYNCHRONIZE: u32 = 0x0010_0000;
-
-    #[cfg(test)]
-    pub const FILE_SHARE_READ: u32 = 0x0000_0001;
-    #[cfg(test)]
-    pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-    #[cfg(test)]
-    pub const FILE_SHARE_DELETE: u32 = 0x0000_0004;
-
-    #[cfg(test)]
-    pub const OPEN_EXISTING: u32 = 3;
-    #[cfg(test)]
-    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    #[cfg(test)]
-    pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-    #[cfg(test)]
-    pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-    pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
-    pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    pub const FILE_TYPE_DISK: u32 = 0x0001;
-
-    pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
-
-    pub const ERROR_OPERATION_ABORTED: u32 = 995;
-    pub const ERROR_IO_PENDING: u32 = 997;
-    pub const ERROR_NOTIFY_ENUM_DIR: u32 = 1022;
-
-    pub const WAIT_OBJECT_0: u32 = 0;
-    pub const WAIT_TIMEOUT: u32 = 0x0000_0102;
-
-    #[derive(Clone, Copy, Default)]
-    #[repr(C)]
-    pub struct Overlapped {
-        pub internal: usize,
-        pub internal_high: usize,
-        pub offset: u32,
-        pub offset_high: u32,
-        pub h_event: RawHandle,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        pub fn GetLastError() -> u32;
-        pub fn GetCurrentProcess() -> RawHandle;
-        pub fn DuplicateHandle(
-            h_source_process_handle: RawHandle,
-            h_source_handle: RawHandle,
-            h_target_process_handle: RawHandle,
-            lp_target_handle: *mut RawHandle,
-            dw_desired_access: u32,
-            b_inherit_handle: Bool,
-            dw_options: u32,
-        ) -> Bool;
-        pub fn GetFileType(h_file: RawHandle) -> u32;
-        pub fn CreateEventW(
-            lp_event_attributes: *const core::ffi::c_void,
-            b_manual_reset: Bool,
-            b_initial_state: Bool,
-            lp_name: *const u16,
-        ) -> RawHandle;
-        pub fn SetEvent(h_event: RawHandle) -> Bool;
-        pub fn ResetEvent(h_event: RawHandle) -> Bool;
-        pub fn WaitForMultipleObjects(
-            n_count: u32,
-            lp_handles: *const RawHandle,
-            b_wait_all: Bool,
-            dw_milliseconds: u32,
-        ) -> u32;
-        pub fn ReadDirectoryChangesW(
-            h_directory: RawHandle,
-            lp_buffer: *mut core::ffi::c_void,
-            n_buffer_length: u32,
-            b_watch_subtree: Bool,
-            dw_notify_filter: u32,
-            lp_bytes_returned: *mut u32,
-            lp_overlapped: *mut Overlapped,
-            lp_completion_routine: *const core::ffi::c_void,
-        ) -> Bool;
-        pub fn GetOverlappedResult(
-            h_file: RawHandle,
-            lp_overlapped: *const Overlapped,
-            lp_number_of_bytes_transferred: *mut u32,
-            b_wait: Bool,
-        ) -> Bool;
-        pub fn CancelIoEx(h_file: RawHandle, lp_overlapped: *const Overlapped) -> Bool;
-        #[cfg(test)]
-        pub fn CreateFileW(
-            lp_file_name: *const u16,
-            dw_desired_access: u32,
-            dw_share_mode: u32,
-            lp_security_attributes: *const core::ffi::c_void,
-            dw_creation_disposition: u32,
-            dw_flags_and_attributes: u32,
-            h_template_file: RawHandle,
-        ) -> RawHandle;
-    }
+    pub use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SYNCHRONIZE,
+    };
 }
 
 /// Inspects a raw Windows handle via `GetFileType` and `GetFileInformationByHandle`.
@@ -1932,11 +1846,8 @@ fn run_watch_worker(
     while !shared.should_exit_worker() {
         io_event.reset();
         let mut overlapped = win32::Overlapped {
-            internal: 0,
-            internal_high: 0,
-            offset: 0,
-            offset_high: 0,
-            h_event: io_event.raw(),
+            hEvent: io_event.raw(),
+            ..Default::default()
         };
 
         #[cfg(test)]
@@ -1954,7 +1865,7 @@ fn run_watch_worker(
                 config.notify_filter,
                 core::ptr::null_mut(),
                 &mut overlapped,
-                core::ptr::null(),
+                None,
             )
         };
 
