@@ -2,40 +2,13 @@
 use super::*;
 use serde_json::json;
 use std::{
-    env,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread,
 };
-use uuid::Uuid;
-
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let dir = env::temp_dir().join(format!(
-            "modutex-g2-settings-{prefix}-{}-{}",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        fs::create_dir_all(&dir).expect("create temp test dir");
-        Self { path: dir }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+use crate::test_support::TempTestDir as TempDirGuard;
 
 #[test]
 fn default_preferences_and_ranges_match_frontend_contract() {
@@ -221,7 +194,7 @@ fn first_settings_write_keeps_one_lock_across_parent_creation() {
     let temp = TempDirGuard::new("first-write-lock");
     let data_dir = temp.path().join("not-created-yet");
     let store_path = data_dir.join(SETTINGS_STORE_FILENAME);
-    let lock_before = acquire_settings_lock(&store_path);
+    let lock_before = acquire_store_lock(&store_path);
     let first_store = SettingsStore::new(&data_dir);
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -239,7 +212,7 @@ fn first_settings_write_keeps_one_lock_across_parent_creation() {
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("first writer reached atomic replacement");
-    let lock_after = acquire_settings_lock(&store_path);
+    let lock_after = acquire_store_lock(&store_path);
     assert!(Arc::ptr_eq(&lock_before, &lock_after));
     assert!(
         lock_after.try_lock().is_err(),

@@ -6,11 +6,10 @@
 use anyhow::{anyhow, bail, Result};
 use portable_pty::{Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 use std::{
-    alloc::{alloc_zeroed, dealloc, Layout},
     ffi::{c_void, OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Write},
-    mem::{align_of, size_of, zeroed},
+    mem::{size_of, zeroed},
     os::windows::{
         ffi::OsStrExt,
         io::{FromRawHandle, RawHandle},
@@ -605,8 +604,7 @@ impl ChildKiller for JobKiller {
 /// the array referenced by JOB_LIST to remain valid through
 /// DeleteProcThreadAttributeList.
 struct ProcThreadAttributeList {
-    list: NonNull<c_void>,
-    layout: Layout,
+    buffer: Vec<usize>,
     job_handles: Vec<Handle>,
 }
 
@@ -614,31 +612,22 @@ impl ProcThreadAttributeList {
     fn new(job: Handle, pseudo_console: Handle) -> Result<Self> {
         let mut required_size = 0usize;
         unsafe {
-            // The sizing call is expected to return false and fill required_size.
             let _ = InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut required_size);
         }
         if required_size == 0 {
             return Err(win32_error("InitializeProcThreadAttributeList(size)"));
         }
-        let layout = Layout::from_size_align(required_size, align_of::<usize>())
-            .map_err(|error| anyhow!("invalid process attribute-list layout: {error}"))?;
-        let allocation = unsafe { alloc_zeroed(layout) };
-        let Some(list) = NonNull::new(allocation.cast::<c_void>()) else {
-            bail!("allocate process attribute list failed");
-        };
-        if unsafe { InitializeProcThreadAttributeList(list.as_ptr(), 2, 0, &mut required_size) }
-            == 0
+        let words = required_size.div_ceil(size_of::<usize>());
+        let mut buffer = vec![0usize; words];
+        if unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 2, 0, &mut required_size)
+        } == 0
         {
-            let error = win32_error("InitializeProcThreadAttributeList");
-            unsafe {
-                dealloc(list.as_ptr().cast::<u8>(), layout);
-            }
-            return Err(error);
+            return Err(win32_error("InitializeProcThreadAttributeList"));
         }
 
         let mut result = Self {
-            list,
-            layout,
+            buffer,
             job_handles: Vec::new(),
         };
         result
@@ -651,7 +640,7 @@ impl ProcThreadAttributeList {
         // value. Its Vec is retained until this attribute list is deleted.
         if unsafe {
             UpdateProcThreadAttribute(
-                result.list.as_ptr(),
+                result.buffer.as_mut_ptr().cast(),
                 0,
                 PROC_THREAD_ATTRIBUTE_JOB_LIST,
                 result.job_handles.as_ptr() as *mut c_void,
@@ -667,7 +656,7 @@ impl ProcThreadAttributeList {
         // PSEUDOCONSOLE takes the HPCON value itself as lpValue.
         if unsafe {
             UpdateProcThreadAttribute(
-                result.list.as_ptr(),
+                result.buffer.as_mut_ptr().cast(),
                 0,
                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                 pseudo_console,
@@ -683,8 +672,8 @@ impl ProcThreadAttributeList {
         Ok(result)
     }
 
-    fn as_raw(&self) -> *mut c_void {
-        self.list.as_ptr()
+    fn as_raw(&mut self) -> *mut c_void {
+        self.buffer.as_mut_ptr().cast()
     }
 }
 
@@ -692,8 +681,7 @@ impl Drop for ProcThreadAttributeList {
     fn drop(&mut self) {
         // `job_handles` remains alive until after this Drop body completes.
         unsafe {
-            DeleteProcThreadAttributeList(self.list.as_ptr());
-            dealloc(self.list.as_ptr().cast::<u8>(), self.layout);
+            DeleteProcThreadAttributeList(self.buffer.as_mut_ptr().cast());
         }
     }
 }
@@ -863,7 +851,7 @@ impl ConPtySlave {
         // Allocate the Child before process creation. On CreateProcessW success,
         // its native process handle is adopted immediately with no fallible gap.
         let mut child = Box::new(WinChild::before_spawn(Arc::clone(&job)));
-        let attributes =
+        let mut attributes =
             ProcThreadAttributeList::new(job.handle.as_raw(), self.pseudo_console.as_raw())?;
         let mut startup_info: StartupInfoW = unsafe { zeroed() };
         startup_info.cb = size_of::<StartupInfoExW>() as u32;

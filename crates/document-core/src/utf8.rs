@@ -28,28 +28,29 @@ pub(crate) struct Segment {
 
 impl Segment {
     pub(crate) fn new(text: String) -> Self {
-        let utf16_length = text.encode_utf16().count();
-        let mut offsets = vec![SPLIT_SURROGATE; utf16_length + 1];
-        let mut units = 0;
-
-        for (byte_offset, scalar) in text.char_indices() {
-            offsets[units] = byte_offset;
-            units += scalar.len_utf16();
-            offsets[units] = byte_offset + scalar.len_utf8();
-        }
-
-        if text.is_empty() {
-            offsets[0] = 0;
+        // ASCII UTF-16 positions are byte offsets, so the text itself is its index.
+        let mut offsets = Vec::new();
+        if !text.is_ascii() {
+            offsets = vec![SPLIT_SURROGATE; text.encode_utf16().count() + 1];
+            let mut units = 0;
+            for (byte_offset, scalar) in text.char_indices() {
+                offsets[units] = byte_offset;
+                units += scalar.len_utf16();
+            }
+            offsets[units] = text.len();
         }
 
         Self { text, offsets }
     }
 
     pub(crate) fn utf16_len(&self) -> usize {
-        self.offsets.len() - 1
+        self.offsets.len().checked_sub(1).unwrap_or(self.text.len())
     }
 
     pub(crate) fn byte_boundary(&self, position: usize) -> Option<usize> {
+        if self.offsets.is_empty() {
+            return (position <= self.text.len()).then_some(position);
+        }
         self.offsets
             .get(position)
             .copied()
@@ -70,27 +71,19 @@ impl Segment {
 }
 
 pub(crate) fn profile(text: &str, bom: bool) -> SourceProfile {
-    let mut line_endings = LineEndings {
-        lf: 0,
-        crlf: 0,
-        cr: 0,
+    let bytes = text.as_bytes();
+    let cr = memchr::memchr_iter(b'\r', bytes).count();
+    let lf = memchr::memchr_iter(b'\n', bytes).count();
+    let crlf = if cr == 0 || lf == 0 {
+        0
+    } else {
+        memchr::memmem::find_iter(bytes, b"\r\n").count()
     };
-    let mut characters = text.chars().peekable();
-
-    while let Some(character) = characters.next() {
-        match character {
-            '\r' => {
-                if characters.peek().copied() == Some('\n') {
-                    let _ = characters.next();
-                    line_endings.crlf += 1;
-                } else {
-                    line_endings.cr += 1;
-                }
-            }
-            '\n' => line_endings.lf += 1,
-            _ => {}
-        }
-    }
+    let line_endings = LineEndings {
+        lf: lf - crlf,
+        crlf,
+        cr: cr - crlf,
+    };
 
     let preferred_line_ending =
         if line_endings.crlf > line_endings.lf && line_endings.crlf >= line_endings.cr {

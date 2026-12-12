@@ -41,12 +41,7 @@ test('LocalPdfDataReader rejects unknown kinds and filenames and loads registere
 
 	const originalFetch = globalThis.fetch;
 	try {
-		globalThis.fetch = (async () => ({
-			ok: false,
-			async arrayBuffer() {
-				return new ArrayBuffer(0);
-			}
-		})) as unknown as typeof fetch;
+		globalThis.fetch = async () => new Response(null, { status: 404 });
 
 		await assert.rejects(
 			() => reader.fetch({ kind: firstKind, filename: firstFilename }),
@@ -54,12 +49,7 @@ test('LocalPdfDataReader rejects unknown kinds and filenames and loads registere
 		);
 
 		const sample = new Uint8Array([1, 2, 3, 4, 5]);
-		globalThis.fetch = (async () => ({
-			ok: true,
-			async arrayBuffer() {
-				return sample.buffer.slice(0);
-			}
-		})) as unknown as typeof fetch;
+		globalThis.fetch = async () => new Response(sample);
 
 		const loaded = await reader.fetch({ kind: firstKind, filename: firstFilename });
 		assert.deepEqual([...loaded], [1, 2, 3, 4, 5]);

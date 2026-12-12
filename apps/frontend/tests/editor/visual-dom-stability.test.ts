@@ -1,24 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
 import { SourceDocument, parseSource, type SourceSpan } from '../../src/features/document-core/core.ts';
 import { VisualEditor } from '../../src/features/visual-editor/view.ts';
 import { createSourceState, sourcePatchTransaction, sourceState, historyTransaction } from '../../src/features/source-editor/state.ts';
 import type { Language } from '../../src/i18n/text.ts';
-const { JSDOM } = createRequire(import.meta.url)('jsdom');
+import { createVisualDom } from '../helpers/visual-editor-harness.ts';
 
 test('typing and refresh preserve Raw DOM while source anchors, selection, locale and read-only gates remain current', () => {
-	const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', { pretendToBeVisual: true });
-	const previous = new Map<string, PropertyDescriptor | undefined>();
-	for (const key of ['window', 'document', 'navigator', 'MutationObserver', 'Node', 'HTMLElement', 'getComputedStyle']) {
-		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { configurable: true, writable: true,
-			value: key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key] });
-	}
+	const fixture = createVisualDom();
+	const { dom, target } = fixture;
 	const original = SourceDocument.open(new TextEncoder().encode('\uFEFF\\section{A}\r\nBody \\opaque{keep}'));
 	let editor = createSourceState(original), readonly = false, language: Language = 'zh-Hant';
 	const actions: SourceSpan[] = [];
-	const target = dom.window.document.getElementById('target') as HTMLElement;
 	const view = new VisualEditor(target, 'main.tex', {
 		source: () => editor.field(sourceState).projection.document,
 		apply: (identity, patches) => { editor = sourcePatchTransaction(editor, identity, patches).state; return editor.field(sourceState).projection.document; },
@@ -60,9 +53,6 @@ test('typing and refresh preserve Raw DOM while source anchors, selection, local
 		assert.deepEqual(editor.field(sourceState).projection.document.toBytes(), original.toBytes());
 		observer.disconnect(); view.dispose(); button.click(); assert.equal(actions.length, 1);
 	} finally {
-		view.dispose(); dom.window.close();
-		for (const [key, descriptor] of previous) {
-			if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key);
-		}
+		view.dispose(); fixture.restore();
 	}
 });

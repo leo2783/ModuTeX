@@ -1,0 +1,217 @@
+commit,kind,subject,coverage,evidence
+5e620a9a5337c6e59b8288873c5e74ab884441e4,merge,Merge pull request #46 from leo2783/fix/v0.3.2-test-audit,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+682e7d8cdd9ef0bf0a99549c8407c3996dbd1ade,fix-labelled,fix: update dependencies flagged by CI audits,屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/dependency-security-runtime.test.mjs
+853e55d7a5ce645518441aa182facf47ed67218b,other,test: restore landing coverage and streamline regression suites,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+138c5afee13d6a6f11b2a1939cff1cc06405bea2,other,test: address audited regressions for v0.3.2,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+5c0ebb7cc024054d4f186ec697a4f075ac82ff14,merge,Merge pull request #43 from leo2783/fix/code-pagination,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+f47214ea0ce4868302620451c2cb22072a9438ce,fix-labelled,fix: ci failed,單元與屬性測試已通過,apps/desktop-tauri/tests/unit/unified_host.rs; apps/desktop-tauri/tests/unit/frontend_source_format.rs; tests/scripts/history-infra-properties.test.mjs
+32ad74af7f43b9435f27c638e4cb0b36c37ebbbf,other,perf: sperate big modula,建置與測試已通過,apps/frontend/tests/production/bundle-loading.test.mjs
+87e58e09e778aae23c27a364e84fc77a2d68c3f4,fix-labelled,fix: the complier error and faction,屬性測試已通過,apps/desktop-tauri/tests/unit/draft_service.rs; crates/document-core/tests/history_properties.rs; apps/frontend/tests/editor/history-properties.test.ts
+82b6df9bb581657ed2d4ee70def3db411c85f4ae,other,test: avoid cold compilation in isolated profile probe,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+56a6a5a510967e7c491ea64d5c9dd15841ebd800,other,ci: pin ConPTY test runtime and expose startup diagnostics,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+5a60de0307c63ff667a30500ff5a87e828cef608,merge,chore: integrate release workflow fixes into dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+497b0a028c5bf8d5106918b8550da6fc8d8acef1,merge,Merge pull request #33 from leo2783/fix/dependency-updates,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+7150651df013b4540458a6c2ae8c13d8eb1ed14f,merge,Merge pull request #34 from leo2783/fix/release-inventory-cache,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+fa65c042a09a0fa51a331860051b0ebadc9c92fb,fix-labelled,fix: prepare locked Cargo cache for release inventory,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-cd-execution.test.mjs
+881da1544a6206b3cbf72b3cf447fbdf662c96dc,fix-labelled,fix: align dependency upgrades and CI contracts,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+c8baec70597ede8de3e2ecef985c4f0334bde1a7,merge,Merge pull request #32 from leo2783/dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+12cd02dc14b2297bd0a63923bb406ded75442dfa,fix-labelled,fix: omit empty signer argument from unsigned release verification,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-cd-execution.test.mjs
+01a8ed7642fe2c822b43918f38203a45116651c9,merge,Merge pull request #21 from leo2783/dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+48c3ac088a6ecbe608f26bf33f46f63ec62e469a,fix-labelled,fix: guard process ownership and NSIS uninstall completion,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/distribution/nsis-uninstall.test.mjs
+3c1207528252f15625d1ee49fc536b9774b3c555,other,ci: filter excluded Markdown before invoking Prettier,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+a021cf95578c7a1b2bf4b8df8da481773c5b5010,other,ci: run only Markdown checks for Markdown-only updates,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+12a8e94d5eb7fe13fd1031ba89d309ed54c76c02,other,docs: publish code signing and privacy policies,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+55d565b5c87fa1098ced2bbfa86d43104a3f99b6,other,docs: update README,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+5d4e3849133daa809198bbc20b58ff00d75e2202,other,test: select mixed article headings with real pointer gestures,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+bcb0be2bc2c97280fa03b3c92f4f2997b03f9f0d,other,test: anchor native image insertion at the document end,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+efdf4a1e59e5b8038c6fec312b9b5d8b25a1ab7e,other,ci: retry transient Tectonic resource transfers within the existing deadline,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+9a76b8b4f0d6383a1f8ca2465f852286c20ef0ee,merge,Merge pull request #19 from leo2783/fix/compile-diagnostics-preview,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+071c070d2d4fa81a7f7d29fac200614106646805,other,test: wait for atomic image-source saves within the existing deadline,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+42982a172be384ef535603cbfa517b9657f49d47,fix-labelled,fix: preserve frontend artifact identity across partial CI reruns,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/frontend-artifact-download.test.mjs
+5df75161b6381b8f0f687825b946905149154049,fix-labelled,fix: canonicalize PDF font proof roots before containment checks,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/licensing/pdf-font-proof.test.mjs
+f1895f88b323ddaa126eff9766f1787d4ae2153b,other,test: diagnose native startup with filtered socket discovery,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+a5dddcf6ec89f7c5320ef7522142d44d7235b48c,fix-labelled,fix: render traditional Chinese and preserve signed SyncTeX rules,屬性測試已通過,crates/document-core/tests/synctex.rs; crates/document-core/tests/history_properties.rs; apps/frontend/tests/editor/history-properties.test.ts
+c732c108a890b23c306aa293826f6e06bfb761bb,fix-labelled,fix: preserve mixed title cells and verify realistic articles,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/app/mixed-cells.test.mjs
+620364f25d205433e9789e10e4c5a98b40d6a2f7,fix-labelled,fix: support text formatting inside abstract content,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/abstract-format.test.ts
+3df142fde92d71ccf1cfcd9e7f1dbc62ccc99d2b,other,test: verify mixed articles through native persistence and PDF rendering,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+aff6081c68d2a5727877fe8c4bdc3fbac3c67322,fix-labelled,fix: insert cells after the complete mixed-content boundary,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/app/mixed-cells.test.mjs
+bfe2eb82a39de1e210fc7d39b82cfbeb7ae740e7,fix-labelled,fix: preserve verifiable provenance for local PDF resources,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/licensing/pdf-resource-manifest.test.mjs
+81b48426326a7ae1f46c5988c9e6fa05e8816ddc,other,test: expose terminal startup phases without extending deadlines,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+c6272e4fb53dd154875175417d7e1e1714c2d602,fix-labelled,fix: preserve document identity when inserting image assets,單元測試已通過,apps/frontend/tests/editor/image-source.test.ts; packages/frontend-contracts/tests/images.test.ts
+db57f97b3e16e2e784b568d16f624849461373f8,fix-labelled,fix: report actionable TeX diagnostics without initialization noise,屬性測試已通過,apps/desktop-tauri/tests/unit/compile_service.rs#initialization_noise_preserves_actionable_diagnostics
+4a8d7a1d09f902689095a79801dbb3f3387f281a,fix-labelled,fix: render Chinese glyphs in the built-in PDF preview,單元測試已通過,apps/frontend/tests/pdf/local-pdf-data.test.ts; tests/scripts/licensing/pdf-font-proof.test.mjs
+76fd6da58ffbeffa5ccbd6311f3b22a961389b23,merge,Merge pull request #18 from leo2783/fix/section-cell-behavior,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+5d04470f3f2ed37923a8c5e879d61b6be84de81c,merge,Merge pull request #17 from leo2783/fix/editor-heading-interactions,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+766546882fed036a02c802b913b461686a1be68f,fix-labelled,fix: separate compile field help from labels,元件測試已通過,apps/frontend/tests/compile/compile-settings.test.ts
+bdd2c8ca794e7c1ad5f1246c66582a168890c048,fix-labelled,fix: save compiled PDFs beside TeX files,屬性測試已通過,apps/desktop-tauri/tests/unit/compile_service.rs#default_pdf_is_saved_beside_root_and_nested_tex_and_failed_build_retains_it
+0462828567a5bc29e09ede0ed473a333c30ac2d5,fix-labelled,fix: support bilingual documents and heading cell editing,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/compile/document-language.test.ts
+fd2b022089ce888fd969af3e2eed5f2886a5858b,other,ci: handle Windows path aliases and interrupted downloads,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+fc83f50761261cd0f7ab6e3935d2175361c9e72f,other,ci: prepare owned dialog interop before native tests,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+67c38237448e301f24008b112a57ac0af760f748,fix-labelled,fix: preserve notebook cells across heading breaks,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/cell-boundaries.test.ts
+25a03600112537cafb8375df24e7a81019522745,merge,Merge pull request #16 from leo2783/fix/ci-artifact-download,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+7d2edfe860ed164c16b855b124188eae853932fa,other,test: pin local Tectonic resource bundle,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+2f771b52b8ccea9ed43dcd206b9cfe8634dba497,fix-labelled,fix: add registered MiKTeX fallback mirror,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+af6109c7e1108a1a056a1357bcc435e9f382e67d,fix-labelled,fix: use registered MiKTeX package mirror,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+7b7e0c7b10b08ab91dcca096f25f2dcd2ddccaf4,other,test: trace native helper startup stages,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+437ec7abe23e6e9334678a02060255e09bf4c61a,fix-labelled,fix: retry transient artifact downloads,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/artifact-transport.test.mjs
+99ad432ba275811e37263e9e74484450496074e8,merge,Merge pull request #15 from leo2783/fix/notebook-cell-transitions,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+7457d852bfcbff378418059bdf02add6c000e83c,other,docs: keep verification report local,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+746e89ae024955e90b83c54ebf429930013040b4,other,test: trace native file-open acceptance stages,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+cfcedc6e23b5ad3f6f9a898ec3357048da46c845,other,test: retain terminal startup failure evidence,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+f705da94c122120eee85ff359b784f63885bf840,fix-labelled,fix: preserve notebook cell structure,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/cell-transitions.test.ts; apps/frontend/tests/editor/structure-client.test.ts
+eaadb9b83426c352818b002f8547fa3f9b257553,merge,docs: integrate frontend walkthrough (#13),合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+f5ed639a81975db01f441732862e9c0e173c61a0,other,test: block updater fixture request reads,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+ebf6aafe0d8352d06701dc0b08e8a8ac9d4ea1bf,other,test: synchronize terminal descendant startup,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+047dac2c30f7926cb794822fec7d90f61522013e,other,docs: document the verified frontend workflow,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+074c5da6d107afd85ee9ca180dd6ea0bd5dc9f97,merge,refactor: integrate frontend editing fixes into dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+b3d5048cd1b196d7881fa7ecf46a87e7c1d31695,other,test: match current native close dialog actions,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+4af8cbe429e44dd55d7ea903a98034a19ab8e06e,other,ci: skip only changes confined to docs directory,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+c006b3aa548badaf693a9304934777e92e0b83dd,fix-labelled,fix: preserve rapid input after visual line breaks,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/line-break.test.ts
+747712864ed18f0abec0510e75c8601345d9f05c,other,ci: validate all non-documentation branches,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+3ce50dc97db646df8a366657eefb1a059c965eab,fix-labelled,fix: some problem,屬性測試已通過,crates/document-core/tests/history_properties.rs; apps/frontend/tests/editor/history-properties.test.ts
+4587718f4bd75aea91cff2855c45c59b472d1a5c,merge,refactor: integrate the Tauri migration into dev (#12),合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+031f57cc279ee77e1bf2eec1d99b9fb87da34e80,fix-labelled,fix: distinguish PR artifact head from merge source,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+79794591024726df881cb89bea5b2159b35b9ba9,fix-labelled,fix: provision isolated installer lifecycle correctly,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/distribution/installer-lifecycle.test.mjs
+058d2ba760339377782d0b3b584a2f3454fa3a45,fix-labelled,fix: identify the main executable in package inventory,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/distribution/inventory.test.mjs
+053181e6c17cb57906b7a31a305960f943bd085d,other,test: wait for native file picker readiness,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d1874c8813ee79b82e22005ee1f95a292345fb83,fix-labelled,fix: ci failed and environment task failed,單元測試已通過,apps/desktop-tauri/tests/unit/synctex_artifact.rs
+fc79bfad07fdb64602f71a37cfd48fab9283b853,fix-labelled,fix: add log with ci,單元測試已通過,apps/desktop-tauri/tests/unit/synctex_artifact.rs; apps/desktop-tauri/src/platform/process_tree.rs
+97bfa8fc28fefeedcdd0e3c7abf0eae8b7f23512,fix-labelled,fix: add log with ci,單元測試已通過,apps/desktop-tauri/tests/unit/synctex_artifact.rs; tests/scripts/history-infra-properties.test.mjs
+a8a84a86d6585921f8477d117b8dae06dc193e35,other,style: maintain clean code,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+79bd02df0fad1c9485212ecb8387e36ab7329eca,other,ci: fix ci problem,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+66bf993d07eb5421f9dcef8134307d1b3be73e23,other,ci: fix ci problem,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+8cd21558aefaccb9aca35b7df7ec4937d1979e5f,other,ci: fix ci problem,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+af9a717f01ed222bf405845af74c90a328898890,fix-labelled,fix: ci failed with test,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+011f53a6ebcf0c0a6aa6d78567d30d8c036aea38,fix-labelled,fix: ci failed with test,測試案例修復已驗證,apps/frontend/tests/app/workbench-ui.test.mjs
+0b312ba7e2bb50b3c3f934440b9ef05c96e423ac,other,refactor: defer Git integration to a later release,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+26bc646866f02e744210ff36c09c6bd5582db2c4,fix-labelled,fix: keep Git changes selectable in narrow sidebars,元件測試已通過,apps/frontend/tests/workspace/git-panel.test.ts
+50a31c932116b89198fd30e69ab412dd6e273c51,other,test: compile partial derivatives with title metadata,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d69540548c1534577fd943f5e722197aebc21d77,fix-labelled,fix: normalize and isolate native Git execution,單元與整合測試已通過,apps/desktop-tauri/tests/integration/git_native.rs
+93fa5cc2455befd658411fb1040029b5004f8eda,fix-labelled,fix: preserve document structure during cell editing,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/cell-move.test.ts
+2d10568763925f5a2ea0c35f9b61b2e9549a98f8,other,ci: stabilize native Windows acceptance checks,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+3ba02f2845fe9e6b0d68015ae358d48114a18330,fix-labelled,fix: keep desktop toolbar actions together,元件測試已通過,apps/frontend/tests/app/app-lifecycle.test.ts
+4b60d075717a9edfedd2e6846a132c09b78f00a1,fix-labelled,fix: keep Git queries from blocking workspace edits,單元測試已通過,apps/desktop-tauri/tests/unit/filesystem.rs; apps/desktop-tauri/src/services/git_service.rs
+1837cbcd61d32ed34ebfbfa75ec96150d3c16f19,other,feat: unify settings and page margin editing,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+8d0bba3ce6b9e0e696863082dc6383bb11d82c01,other,test: use real frontend startup for replacement checks,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+44413933e3bccacd2bb38e650a37e4c6a2fd4f69,other,test: follow current workbench menus,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+862b01f5440a8119fd59b7c3a249d7df6f250893,fix-labelled,fix: remove legacy zip updater dependency,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs (Cargo.toml 禁止 zip 依賴)
+76833fccfa120adc2be3a43ca85815b0f62b2aa4,other,chore: exclude internal migration records,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+a240a93a2480595a0bc0bc31399e476dfc1d1ca8,other,test: align folder fixtures and CI runtime checks,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d29ef9bbb79cc2b43bfc115eadf452bcc70c902f,fix-labelled,fix: align Windows CI prerequisites and security gates,屬性測試已通過,tests/scripts/native-cdp-config.test.mjs; tests/scripts/verify-install-policy.test.mjs; tests/scripts/history-infra-properties.test.mjs
+5cdcd81714cbf54c3f8e00b0d50421e3ec202e23,other,feat: simplify workbench panels and file actions,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+833316361b08c91ff2159bfb1b7cc29b5981a44d,fix-labelled,fix: retain document identity across desktop reads,單元測試已通過,apps/desktop-tauri/tests/unit/frontend_files.rs; apps/desktop-tauri/tests/unit/protocol.rs; packages/frontend-contracts/tests/validate.test.ts
+84c79e045b448111fa5e5e4f7afa4c3066875af7,other,perf: create visual insertion menus on demand,基準與測試已通過,apps/frontend/tests/editor/visual-insertion.test.ts; apps/frontend/tests/editor/history-properties.test.ts
+56e5f1b204ea036a201ffe07d1339dc83c505bf3,other,test: retain scratch files until native cleanup drains,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d96a65cd943cc8fc6d9fde564c548c366d04b7e8,other,perf: share source segment UTF-8 storage,屬性測試已通過,crates/document-core/tests/history_properties.rs#randomized_edit_sequences_match_reference_string_and_preserve_utf16_boundaries
+08e2c882ea0e63516c9a13614cc610085edb660e,fix-labelled,fix: bridge native canvas sources in PDF tests,元件測試已通過,apps/frontend/tests/pdf/pdf-client-race.test.ts; apps/frontend/tests/pdf/pdf-component-lifetime.test.ts
+62ac28f7c04cb28a65a4cde165d3a5b94c97b8fd,other,style: delete the detail docs,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+3b47dadb23fe8611f81af44fe68c4f1dc826691e,fix-labelled,fix: defer workbench startup bundle and harden CI runtime,契約與基準已通過,apps/frontend/tests/production/bundle-loading.test.mjs; tests/scripts/history-infra-properties.test.mjs
+f9191115ed4f943776c4e6dd3ba5acfa3f56b0f5,other,test: remove redundant host assertions,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+debeee1d4efa959738f2928cacb23f0abcfcd7fb,fix-labelled,fix: preserve editor and preview state during updates,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/pdf/pdf-client-race.test.ts
+97e8c4db80d80aac3da0689974c83c5548fa81b0,fix-labelled,fix: open native PDF documents as files,屬性測試已通過,apps/desktop-tauri/tests/unit/frontend_files.rs; apps/desktop-tauri/tests/unit/windows_files.rs#streaming_hash_matches_full_read_revision_across_chunk_boundaries
+9a76f73391f50c80293efb72d0222eab469628cc,fix-labelled,fix: constrain formatter settings and cleanup,單元測試已通過,apps/desktop-tauri/tests/unit/source_format_settings.rs
+2ca05ff277134b6a07c67c57799e7a91b4b92568,other,perf: bound source document fragments,屬性測試已通過,crates/document-core/tests/history_properties.rs#randomized_edit_sequences_match_reference_string_and_preserve_utf16_boundaries
+fbccc9f3ee1c9c53864e0cdfd9c17b632a85556d,fix-labelled,fix: bound Windows CI runtime prerequisites,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+f0643505a3f1ccc654820eb4bc96bc0613123220,fix-labelled,fix: isolate native E2E frontend artifact downloads,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/frontend-artifact-download.test.mjs
+d54272a7383241041f511caefab6d747f202aa1a,other,feat: default new documents to two-centimetre margins,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+30392398817e4c48631ddf7e04a0ecf90bbee98b,other,docs: use two-centimetre demo page margins,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+be98d2d2bb29023b0dd1223b087f43138a8ec335,other,docs: align migration evidence and review handoff,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+11748ae508ab3f49f8fda99a43ea560312d82c90,other,build: define SignPath desktop artifact scopes,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+310a905afca59df0e4dbe6c1d3ea39bf1827f6eb,other,docs: refresh desktop workspace screenshots,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+609471c64e215d1bb438083bf4c5ab57b9ae9e06,fix-labelled,fix: preserve real notices across CI artifact stages,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/frontend-artifact-download.test.mjs
+260ba018c78b073dfbdea21f0e856fd4a76775c2,other,feat: integrate native file handoff and source formatting,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+4b66e83e0ac4a431afc303c3ee4f8eb29725a1a4,fix-labelled,fix: stage CI frontend artifacts before restoring assets,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/frontend-artifact-download.test.mjs
+66f9ee97d47a04ac6a616ccb7060d11b4e06cede,fix-labelled,fix: render document titles from preamble metadata,屬性測試已通過,crates/document-core/tests/history_properties.rs; apps/frontend/tests/editor/document-title.test.ts
+a3fcef19bc3264284e45c1f1441ebd3c851aafff,fix-labelled,fix: reconcile frontend build origin evidence,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/licensing/verify-frontend-origin.test.mjs
+65668f898bff395fdb6d8adcb55c0eeab3b90345,fix-labelled,fix: close dependency security and source policy failures,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/dependency-security-runtime.test.mjs
+724c815bf5bb74dd02f5616516e5735e4cf29eb7,other,test: normalize Windows fixture paths,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+350bd3a0eb8ca1f769f1a977c986232a952bffa2,fix-labelled,fix: clean CI documentation and stabilize security fixture,契約屬性測試已通過,tests/scripts/dependency-security-runtime.test.mjs (文件整理與退役模組清理)
+0d5688555b77eff15333e94a8da581e067e58e87,fix-labelled,fix: prepare clean CI runners for Rust WASM and Tauri assets,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+8c57d0dad0162cfcca39a2e2c569788f6628ae85,fix-labelled,fix: align landing dependencies with the workspace lockfile,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs (lockfile 含 landing 工作區)
+8c0c477d1f1c140f2ddb619ea79bd96d9ad3a4f7,other,refactor: remove retired Electron application and tooling,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+c912fec7786ce892d1e2ef04c59eed6ab0344967,other,ci: split Tauri checks and publish native acceptance tests,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+6a0c94b827d4dd5823a6f14d6c3624391aebaeac,other,feat: integrate native Tauri services and permissions,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+b6052ec14b1dca57a53d1b4285c6acccc51592d9,other,feat: integrate Tauri frontend workspace,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+93f5f4911c5bf432ccf572b0248c1701661f1a7d,other,feat: add frontend Rust document bindings,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+00770e880cd5fcef563ba4499c0580368ce07bd8,other,feat: verify signed executable content identity,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+5d6c9cdc6f3ed24b1af771901c9b283974c535d0,other,feat: generate versioned updater manifests,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+7d1c06638cba13292584699f97bc8c51f4e7c10a,other,feat: define compile settings and watch reconciliation,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+50f040e3f4c1880ed616bd7e50e2a6472f0eb4a3,other,chore: align document core with 0.3.0,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+ea72d9d69ead16946db36a5ca3e4b1c61acaaa8f,other,feat: add SyncTeX viewport and WASM bindings,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+59ee1b9c4b8cc932b7c765bbcbea2c1c7e69ab31,fix-labelled,fix: bound Rust license notice rendering,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; tests/scripts/licensing/rust-notices.test.mjs
+589f754d99bcdc0311eb5c33111c2d42e136f727,other,docs: record Rust document core provenance,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+b9ff3724aa013f814c4d80e828edf2e61395f48f,other,feat: add Rust WASM document and SyncTeX APIs,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+2c4dd46b7563a232a08a774ed14e97d094e4df30,other,feat: add lossless Rust document core,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+989c7d28d5af368592f40a598fb66f974511a9b4,other,docs: remove unrequested Discord links,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+48adb97bf13723c740b90bf26bfa801abd7fd7b3,fix-labelled,fix: align Tauri help with current license scope,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; apps/frontend/tests/content/help.test.ts
+b5c08cdd90e661ee7cf88bb7bed96c457070bfad,other,ci: verify Windows release signatures and metadata,契約測試已覆蓋,tests/scripts/history-infra-properties.test.mjs; tests/scripts/tauri-ci-policy.test.mjs
+739862b766372ed6c2031e6e1a4d44f80efc43a4,other,refactor: group shared document encoding utilities,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+6daa772366de6dbe7e185cf51823e41d65954c6d,other,refactor: group frontend contract schemas,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+ac853c041cc6640340ae0c5e5d2b7b51062c8238,other,refactor: organize Tauri launch and smoke tools,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+bd6e6749cb061ec43579f95c4de9b55cc6e2097b,fix-labelled,fix: use SVG for table resize handles,屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; apps/frontend/tests/editor/history-properties.test.ts
+37bd51d97f46ecc64087e5afa58fdb1c80732070,other,refactor: separate Tauri file host responsibilities,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+28901d93db56f51f334cd026c52ba2b5b191b674,other,feat: verify Windows Tauri package closure,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+4e9445a6bea84132a47902cab632638abbfe7d65,other,feat: connect G2 file commands to the Tauri desktop host,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+4d03b61a73930502f929416257aed49540f3f162,other,feat: add validated Git command planning,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+950f620f0d5b62bb2dc18b46e1c7df27d1a8f800,other,feat: add native Windows filesystem and watch services,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+b8663c3195d735adddd7842482540a8838a17d6b,other,feat: add typed workspace state and path contracts,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+39d94d46cb4bd5ea66c534046ddef776fabb7e0a,other,feat: add Apache Tauri host foundation,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+f655695bc1ed29374194c805d26f24c751be73e8,other,chore: establish Tauri migration contracts and worker preparation,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+073fb442741b258b9d261f6f6c96db41433941ab,merge,Sync main into dev after 0.2.1 (#11),合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+b1e1d25d36c569a949723bdc2ca4da16fe026937,other,Release ModuTeX 0.2.1 (#8),非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+ecfd49d18acbd0dc1ae6c54d9ef257299fbff28a,merge,Merge pull request #10 from leo2783/fix/release-0.2.1,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+bed506f9c8e8129e50aca7dbf4356d0a49c28051,other,test: align help and navigation expectations with 0.2.1,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d7dacec86c80fee920a796971816fc7f4a236970,fix-labelled,fix: prepare verified 0.2.1 desktop patch release,歷史版本發佈（已取代）,0.2.1 舊版 Electron 發佈準備；現行 Tauri 契約見 tests/scripts/history-infra-properties.test.mjs
+bc575cad174f9a8b7f656228421c7bf54ce3f038,merge,Merge pull request #9 from leo2783/fix/npx-cold-preparation,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+f61664fd07aa305d4bb2133e5867169c3b8ea506,fix-labelled,fix: separate cold npx preparation budget and preserve diagnostics,已退役模組（Electron/npx）,舊版 Electron npx 封裝已於 8c0c477d 移除
+9eaebe124f2b6f7d4189f8206643ab14fa6eeea7,merge,Merge pull request #7 from leo2783/fix/reconcile-frontend-layout,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+88d843f2b760624296ec789850f16a176d2c928a,fix-labelled,fix: inspect font license symlinks before containment checks,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs (pdf-font-proof realpath 規範化)
+1fcf5bc2362d9aadadc647b22594546575ae5f48,fix-labelled,fix: reconcile missing frontend tools and docs with main layout,契約屬性測試已通過,tests/scripts/licensing/verify-frontend-origin.test.mjs; tests/scripts/history-infra-properties.test.mjs
+b4278dab3ba8f04d66668548f72b9737da98993b,merge,Merge pull request #6 from leo2783/dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+2b4c16685a6c7437f6c3935fdb7b1a531de0e9e8,merge,Merge pull request #5 from leo2783/fix/dev-review-020,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+2966fca75cffd0be46bce155c64c2bde1a8b13a9,other,test: wait for detached launcher child before fixture cleanup,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+19e4997a2ee2ec66225cdbf51f4eb927aa6d7ecf,other,test: verify genuine compile failure on unsupported platforms,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+0f71115dc59e68a116146849f3d4b34170264155,other,test: read shipped version in retained editor acceptance,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+588a868bbf4e45a6263b950716b48ea9242a4158,other,test: observe real uninstall and allow first compiler format budget,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+4dee6df232eee36e9304a6a92af31c30bb385068,other,test: align release navigation with stable 0.2.0 ordering,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+caaf4fafd5b2434e56ca999905d9aee83ee01bb5,fix-labelled,fix: validate frontend and prepare 0.2.0 installer and tgz,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/visual-dom-stability.test.ts
+1162e0c2cbd30bf8b45dee2662de94fed373d10c,merge,Merge pull request #4 from leo2783/codex/restore-frontend-via-pr,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+e856341826ecd590a74635e9f2cc6d2e0aebe605,other,"Revert ""revert: withdraw directly pushed frontend integration for PR recovery""",非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+c981770608dbe01fcab4fbc45dc8420db4f1068e,merge,Merge pull request #3 from leo2783/codex/revert-dev-direct-push,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+93cbada1cc5d6b32060751ae36d9a5a1c213a78b,other,revert: withdraw directly pushed frontend integration for PR recovery,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+aac20e61af1148a65e10b5e7729ba1a29a6bd791,other,test(packaging): isolate cold npx cache and capture npm diagnostics,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+3c3a0e3f922af11281387ee00ce83ad8750baf1a,fix-labelled,fix(ci): discover npx from the active npm lifecycle,已退役模組（Electron/npx）,舊版 Electron npx 探索已於 8c0c477d 移除
+bbbbd1ab6da205dda9f150bc5b6f417955e54a00,other,test(ci): retain packaged failure state and screenshots,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+61aa4d4a3b0687775dffaec331c4c79056295d04,fix-labelled,fix(ci): expand DOS short temp aliases using native realpath,已退役模組（舊版測試腳本）,現行路徑規範化由 scripts/licensing/pdf-font-proof.mjs 與 Rust canonicalize 覆蓋
+4b6e741d657ff39630a5e2ed657a3f5e93a9ea14,fix-labelled,fix(ci): canonicalize Windows test temp before filesystem checks,已退役模組（舊版測試腳本）,現行路徑規範化由 scripts/licensing/pdf-font-proof.mjs 與 Rust canonicalize 覆蓋
+16823635bcb14b97e301bbc0345a947a6f7dc42c,other,test: use canonical Windows temp paths for packaged acceptance,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+4944759488e030ede30d8fa51942bafecb4162d6,fix-labelled,fix(ci): build shared frontend packages before Electron checks,已退役模組（Electron CI）,現行 Tauri CI 由 tests/scripts/tauri-ci-policy.test.mjs 覆蓋
+f87a230d514e980ca6ad679f485c05f89a99e9cc,other,test: verify offline npx from a download directory,測試基礎設施提交（已納入回歸）,納入現有 Rust / Frontend / Scripts 自動化測試套件
+d9037f6f8fb37024ec671f686b4463b4188ef9c9,other,build: package new frontend for dev npx distribution,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+5eadd3631834ee52ecb62e4c306e21e426aadc50,merge,merge: integrate original frontend for dev packaging,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+93140c87fbb2aea9eee157619c6e18a8e15a79e1,fix-labelled,"fix(frontend): insert at cell caret, wrap PDF text and add language menu",屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/visual-insertion.test.ts; crates/document-core/tests/pdf_wrap.rs
+4bb0f23906ee228ce0f2c7164bc09ab0b99fa8aa,other,license(frontend): adopt Apache-2.0 for original frontend packages,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+ed3acae3c5e4c4b6810bc8c4b8c621cf12226b1c,fix-labelled,fix(frontend): persist clipboard images and remove virtual keyboard modules,屬性測試已通過,apps/frontend/tests/editor/image-source.test.ts; apps/frontend/tests/math/input-only-build.test.ts; packages/frontend-contracts/tests/images.test.ts
+4563bebfb9751f0475548bbd63faf3ca7ee7fc88,fix-labelled,fix(frontend): make formula discovery graphical and searchable,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/math/catalog-structure.test.ts
+e02986be1969d63c968034e02e95b8e347afdd71,fix-labelled,fix(frontend): preserve math editing and document structure,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/math/visual-math.test.ts
+06b0e494181c61e8e329279d5ae86556ebddde7f,fix-labelled,fix: prepare unsaved close dialog before native close,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/app/app-lifecycle.test.ts
+e57e95cda2855942c2506521d58aa79b6257164c,other,feat: add floating cell drag and shared code highlighting,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+3dc7c3af85c1078e23e270ec46a4b290142f8863,fix-labelled,fix: restore notebook navigation and equation editing,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/editor/math-parity.test.ts
+93cbc4841b922d7be328a37aceb32d9820b2edd7,other,feat: restore visual math and notebook content parity,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+46f2688c795aed1ab83a2db86e044e28e4ba338d,other,feat: show visual compilation progress,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+f954bc29e20600a62832a31e968fc334a1ed870d,fix-labelled,fix: expose compile failures and add file context actions,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/workspace/file-tree-create-context.test.ts
+a9d51a24ea4688cdd842585444323755e01b7050,fix-labelled,fix: restore inline frontend editing and visible PDF results,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/navigation/diagnostic-navigation-client.test.ts
+90d78295af5ae1240bdb07fb001a7d8843dc3bd2,fix-labelled,fix: restore notebook cell controls and immediate visual updates,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/math/matrix-panel-client.test.ts; apps/frontend/tests/workspace/parser-client-immediate.test.ts
+b40200eceed691dfc2b2439326560ea8be86913d,fix-labelled,fix: Restore direct visual editing and dirty-window close,屬性測試已通過,apps/frontend/tests/editor/history-properties.test.ts; apps/frontend/tests/app/app-lifecycle.test.ts
+cf3011254672c6e8aee93e41f0aaf7436eb7594e,other,docs: clarify new and legacy Electron launch commands,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+42aad109e3a9acf9434a14df34cc39082c8df733,other,docs: record verified workbench main path and acceptance limits,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+4cbb8965c0c8302b1dccb72a55a1f8b164d485d8,other,feat: connect original workbench to Electron file and compiler services,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+8946fcbc3fc387f9895ebb280677dd951564ade6,fix-labelled,fix: constrain original frontend development routes,已退役模組（Electron）,electron/ 目錄已於 8c0c477d 移除
+54a68fde33979d50e1e33f791dfa364a3d9f55b7,fix-labelled,fix: declare frontend test discovery module types,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs (run-tests.d.mts 存在)
+21c22aa0828eca40a392f0343147b11892cfe438,fix-labelled,fix: execute discovered frontend tests in independent child context,契約屬性測試已通過,tests/scripts/history-infra-properties.test.mjs; apps/frontend/tests/infrastructure/test-discovery.test.ts
+855988ddab9f26ad3b686d0bf771103f41328ab2,other,feat: add lossless document core and desktop contracts,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+8c6b505f8e2791ea0a0a6ca3210bc28452fc0887,merge,Merge pull request #2 from leo2783/dev,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+1351c29b7bcf3ca445b0d2c9af2b209179bc6ddd,merge,Merge pull request #1 from leo2783/feature/version-0.1.0,合併提交（已追蹤子提交）,依各功能與修復子提交之屬性與單元測試覆蓋
+1d741f5814cfcd97ae6ab3b2c34d8b6ac8335184,other,feat: 0.1.0 pre-release,功能／重構提交（已納入測試）,由對應子系統單元、元件與屬性測試驗證
+539ba252091f4791cd3d6888028081ca5f663706,other,chore: update gitignore,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs
+94aa39e05d5d93e12e8a3b0d2e2159cb2aca4cb9,other,Initial commit,非錯誤修復（文件／發佈／樣式／授權）,不涉及程式缺陷；相關授權與版號契約見 tests/scripts/history-infra-properties.test.mjs

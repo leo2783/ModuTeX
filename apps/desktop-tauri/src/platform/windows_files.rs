@@ -113,6 +113,13 @@ pub struct ReadOutput {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileDigest {
+    pub revision: Revision,
+    pub identity: FileIdentity,
+    pub len: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteOutput {
     pub revision: Revision,
     pub identity: FileIdentity,
@@ -122,6 +129,13 @@ pub struct WriteOutput {
 pub struct StatOutput {
     pub kind: FileKind,
     pub size_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileStamp {
+    pub identity: FileIdentity,
+    pub size_bytes: u64,
+    pub last_write_time: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -203,14 +217,7 @@ pub struct TrustedRoot {
 }
 
 pub fn compute_revision(bytes: &[u8]) -> Revision {
-    let digest = Sha256::digest(bytes);
-    let mut text = String::with_capacity(7 + 64);
-    text.push_str("sha256:");
-    for b in digest {
-        use fmt::Write as _;
-        let _ = write!(&mut text, "{b:02x}");
-    }
-    Revision::parse(&text).expect("sha256 hex is always a valid Revision")
+    revision_from_digest(Sha256::digest(bytes))
 }
 
 pub fn compute_identity_revision(identity: FileIdentity, bytes: &[u8]) -> Revision {
@@ -220,14 +227,11 @@ pub fn compute_identity_revision(identity: FileIdentity, bytes: &[u8]) -> Revisi
     hasher.update(identity.file_id.to_le_bytes());
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut text = String::with_capacity(7 + 64);
-    text.push_str("sha256:");
-    for b in digest {
-        use fmt::Write as _;
-        let _ = write!(&mut text, "{b:02x}");
-    }
-    Revision::parse(&text).expect("sha256 hex is always a valid Revision")
+    revision_from_digest(hasher.finalize())
+}
+
+fn revision_from_digest(digest: sha2::digest::Output<Sha256>) -> Revision {
+    Revision::parse(&format!("sha256:{digest:x}")).expect("sha256 hex is always a valid Revision")
 }
 
 fn next_nonce(root: FileIdentity, parent: FileIdentity, leaf: &str) -> String {
@@ -693,10 +697,6 @@ struct ParsedDirRecord {
     is_dir: bool,
 }
 
-fn parse_dir_buffer(buf: &[u8]) -> Result<Vec<ParsedDirRecord>, FsError> {
-    parse_dir_buffer_raw(buf, false)
-}
-
 fn parse_dir_buffer_raw(
     buf: &[u8],
     allow_artifacts: bool,
@@ -750,13 +750,14 @@ fn parse_dir_buffer_raw(
                 return Err(FsError::CorruptDirectoryRecord);
             }
         }
-        let u16_slice = unsafe {
-            std::slice::from_raw_parts(buf.as_ptr().add(name_start).cast::<u16>(), name_len / 2)
-        };
         if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return Err(FsError::LinkNotAllowed);
         }
-        let name = String::from_utf16(u16_slice).map_err(|_| FsError::InvalidPath)?;
+        let u16_units: Vec<u16> = buf[name_start..name_end]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let name = String::from_utf16(&u16_units).map_err(|_| FsError::InvalidPath)?;
         if name != "." && name != ".." {
             // Managed recoverable deletes and atomic-copy staging are private
             // host state, not user files and not an interrupted write journal.
@@ -787,11 +788,21 @@ fn parse_dir_buffer_raw(
     Ok(records)
 }
 
-fn list_parent_artifacts(parent_handle: HANDLE, leaf: &str) -> Result<Vec<String>, FsError> {
-    let mut aligned_buf = vec![0u64; DIR_BUFFER_BYTES / 8];
-    let mut artifacts = Vec::new();
+fn for_each_dir_record<F>(
+    dir_handle: HANDLE,
+    aligned_buf: &mut [u64],
+    include_artifacts: bool,
+    cancelled: Option<&AtomicBool>,
+    mut on_record: F,
+) -> Result<(), FsError>
+where
+    F: FnMut(ParsedDirRecord) -> Result<(), FsError>,
+{
     let mut first = true;
     loop {
+        if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(FsError::Cancelled);
+        }
         let class = if first {
             FileIdBothDirectoryRestartInfo
         } else {
@@ -800,7 +811,7 @@ fn list_parent_artifacts(parent_handle: HANDLE, leaf: &str) -> Result<Vec<String
         first = false;
         let ok = unsafe {
             GetFileInformationByHandleEx(
-                parent_handle,
+                dir_handle,
                 class,
                 aligned_buf.as_mut_ptr().cast(),
                 DIR_BUFFER_BYTES as u32,
@@ -809,22 +820,34 @@ fn list_parent_artifacts(parent_handle: HANDLE, leaf: &str) -> Result<Vec<String
         if ok == 0 {
             let err = unsafe { GetLastError() };
             if err == ERROR_NO_MORE_FILES {
-                break;
+                return Ok(());
             }
             return Err(map_win32_error(err));
         }
         let bytes = unsafe {
             std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), DIR_BUFFER_BYTES)
         };
-        for rec in parse_dir_buffer_raw(bytes, true)? {
-            if is_artifact_for_leaf(&rec.name, leaf) {
-                if rec.is_dir || artifacts.len() >= MAX_LIST_ENTRIES {
-                    return Err(FsError::RecoveryRequired);
-                }
-                artifacts.push(rec.name);
+        for rec in parse_dir_buffer_raw(bytes, include_artifacts)? {
+            if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(FsError::Cancelled);
             }
+            on_record(rec)?;
         }
     }
+}
+
+fn list_parent_artifacts(parent_handle: HANDLE, leaf: &str) -> Result<Vec<String>, FsError> {
+    let mut aligned_buf = vec![0u64; DIR_BUFFER_BYTES / 8];
+    let mut artifacts = Vec::new();
+    for_each_dir_record(parent_handle, &mut aligned_buf, true, None, |rec| {
+        if is_artifact_for_leaf(&rec.name, leaf) {
+            if rec.is_dir || artifacts.len() >= MAX_LIST_ENTRIES {
+                return Err(FsError::RecoveryRequired);
+            }
+            artifacts.push(rec.name);
+        }
+        Ok(())
+    })?;
     Ok(artifacts)
 }
 
@@ -990,6 +1013,28 @@ impl TrustedRoot {
         Ok(handle)
     }
 
+    fn open_verified_child_dir(
+        &self,
+        parent: HANDLE,
+        name: &str,
+        share: u32,
+    ) -> Result<OwnedHandle, FsError> {
+        let child = nt_open_segment(
+            parent,
+            name,
+            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+            share,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
+        )?;
+        let (id, attrs, _) = query_handle_meta(child.raw())?;
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || id.volume_serial != self.identity.volume_serial
+        {
+            return Err(FsError::LinkNotAllowed);
+        }
+        Ok(child)
+    }
+
     pub fn list_files(&self) -> Result<Vec<FileEntry>, FsError> {
         self.verify_alive()?;
         let root_dup = Self::open_dup_root(self.handle.raw(), self.identity)?;
@@ -997,73 +1042,38 @@ impl TrustedRoot {
         let mut entries = Vec::new();
         let mut aligned_buf = vec![0u64; DIR_BUFFER_BYTES / 8];
         while let Some((dir_handle, prefix, depth)) = stack.pop() {
-            let mut first = true;
-            loop {
-                let class = if first {
-                    FileIdBothDirectoryRestartInfo
-                } else {
-                    FileIdBothDirectoryInfo
+            for_each_dir_record(dir_handle.raw(), &mut aligned_buf, false, None, |rec| {
+                if entries.len() >= MAX_LIST_ENTRIES {
+                    return Err(FsError::TreeTooLarge);
+                }
+                let rel_str = match &prefix {
+                    Some(p) => format!("{p}/{}", rec.name),
+                    None => rec.name.clone(),
                 };
-                first = false;
-                let ok = unsafe {
-                    GetFileInformationByHandleEx(
+                let rel_path =
+                    RelativePath::parse(&rel_str).map_err(|_| FsError::InvalidPath)?;
+                if rec.is_dir {
+                    if depth + 1 >= MAX_DIRECTORY_DEPTH {
+                        return Err(FsError::TreeTooDeep);
+                    }
+                    let child = self.open_verified_child_dir(
                         dir_handle.raw(),
-                        class,
-                        aligned_buf.as_mut_ptr().cast(),
-                        DIR_BUFFER_BYTES as u32,
-                    )
-                };
-                if ok == 0 {
-                    let err = unsafe { GetLastError() };
-                    if err == ERROR_NO_MORE_FILES {
-                        break;
-                    }
-                    return Err(map_win32_error(err));
+                        &rec.name,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    )?;
+                    entries.push(FileEntry {
+                        path: rel_path.clone(),
+                        kind: FileKind::Directory,
+                    });
+                    stack.push((child, Some(rel_path), depth + 1));
+                } else {
+                    entries.push(FileEntry {
+                        path: rel_path,
+                        kind: FileKind::File,
+                    });
                 }
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), DIR_BUFFER_BYTES)
-                };
-                for rec in parse_dir_buffer(bytes)? {
-                    if entries.len() >= MAX_LIST_ENTRIES {
-                        return Err(FsError::TreeTooLarge);
-                    }
-                    let rel_str = match &prefix {
-                        Some(p) => format!("{p}/{}", rec.name),
-                        None => rec.name.clone(),
-                    };
-                    let rel_path =
-                        RelativePath::parse(&rel_str).map_err(|_| FsError::InvalidPath)?;
-                    if rec.is_dir {
-                        if depth + 1 >= MAX_DIRECTORY_DEPTH {
-                            return Err(FsError::TreeTooDeep);
-                        }
-                        let child = nt_open_segment(
-                            dir_handle.raw(),
-                            &rec.name,
-                            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            FILE_OPEN,
-                            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
-                        )?;
-                        let (id, attrs, _) = query_handle_meta(child.raw())?;
-                        if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
-                            || id.volume_serial != self.identity.volume_serial
-                        {
-                            return Err(FsError::LinkNotAllowed);
-                        }
-                        entries.push(FileEntry {
-                            path: rel_path.clone(),
-                            kind: FileKind::Directory,
-                        });
-                        stack.push((child, Some(rel_path), depth + 1));
-                    } else {
-                        entries.push(FileEntry {
-                            path: rel_path,
-                            kind: FileKind::File,
-                        });
-                    }
-                }
-            }
+                Ok(())
+            })?;
         }
         entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
         Ok(entries)
@@ -1116,39 +1126,12 @@ impl TrustedRoot {
         let mut entries = Vec::new();
         let mut aligned_buf = vec![0u64; DIR_BUFFER_BYTES / 8];
         while let Some((dir_handle, prefix, depth)) = stack.pop() {
-            let mut first = true;
-            loop {
-                if cancelled.load(Ordering::Acquire) {
-                    return Err(FsError::Cancelled);
-                }
-                let class = if first {
-                    FileIdBothDirectoryRestartInfo
-                } else {
-                    FileIdBothDirectoryInfo
-                };
-                first = false;
-                let ok = unsafe {
-                    GetFileInformationByHandleEx(
-                        dir_handle.raw(),
-                        class,
-                        aligned_buf.as_mut_ptr().cast(),
-                        DIR_BUFFER_BYTES as u32,
-                    )
-                };
-                if ok == 0 {
-                    let error = unsafe { GetLastError() };
-                    if error == ERROR_NO_MORE_FILES {
-                        break;
-                    }
-                    return Err(map_win32_error(error));
-                }
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), DIR_BUFFER_BYTES)
-                };
-                for record in parse_dir_buffer(bytes)? {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err(FsError::Cancelled);
-                    }
+            for_each_dir_record(
+                dir_handle.raw(),
+                &mut aligned_buf,
+                false,
+                Some(cancelled),
+                |record| {
                     let child_depth = depth.checked_add(1).ok_or(FsError::TreeTooDeep)?;
                     if child_depth > max_depth {
                         return Err(FsError::TreeTooDeep);
@@ -1162,20 +1145,11 @@ impl TrustedRoot {
                     };
                     let path = RelativePath::parse(&relative).map_err(|_| FsError::InvalidPath)?;
                     if record.is_dir && child_depth < max_depth {
-                        let child = nt_open_segment(
+                        let child = self.open_verified_child_dir(
                             dir_handle.raw(),
                             &record.name,
-                            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
                             FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            FILE_OPEN,
-                            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
                         )?;
-                        let (identity, attributes, _) = query_handle_meta(child.raw())?;
-                        if (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-                            || identity.volume_serial != self.identity.volume_serial
-                        {
-                            return Err(FsError::LinkNotAllowed);
-                        }
                         entries.push(FileEntry {
                             path: path.clone(),
                             kind: FileKind::Directory,
@@ -1191,8 +1165,9 @@ impl TrustedRoot {
                             },
                         });
                     }
-                }
-            }
+                    Ok(())
+                },
+            )?;
         }
         entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
         Ok(entries)
@@ -1582,16 +1557,14 @@ impl TrustedRoot {
         mark_delete_on_close(directory.raw())
     }
 
-    /// Move a file or directory to a host-owned sibling tombstone. Undo uses
-    /// an atomic no-replace rename, so an external destination is never lost.
-    pub fn delete_recoverable(&self, path: &RelativePath, token: &str) -> Result<(), FsError> {
-        if !valid_recovery_token(token) {
-            return Err(FsError::InvalidPath);
-        }
-        let parent = self.pin_parent(path, false)?;
+    fn open_deletable_checked(
+        &self,
+        parent: &PinnedParent,
+        name: &str,
+    ) -> Result<(OwnedHandle, FileIdentity), FsError> {
         let item = nt_open_segment(
             parent.handle.raw(),
-            &parent.leaf_name,
+            name,
             FILE_READ_ATTRIBUTES | DELETE,
             0,
             FILE_OPEN,
@@ -1601,6 +1574,25 @@ impl TrustedRoot {
         if identity.volume_serial != self.identity.volume_serial {
             return Err(FsError::LinkNotAllowed);
         }
+        Ok((item, identity))
+    }
+
+    fn pin_clean_parent(&self, path: &RelativePath) -> Result<PinnedParent, FsError> {
+        let parent = self.pin_parent(path, false)?;
+        if !list_parent_artifacts(parent.handle.raw(), &parent.leaf_name)?.is_empty() {
+            return Err(FsError::RecoveryRequired);
+        }
+        Ok(parent)
+    }
+
+    /// Move a file or directory to a host-owned sibling tombstone. Undo uses
+    /// an atomic no-replace rename, so an external destination is never lost.
+    pub fn delete_recoverable(&self, path: &RelativePath, token: &str) -> Result<(), FsError> {
+        if !valid_recovery_token(token) {
+            return Err(FsError::InvalidPath);
+        }
+        let parent = self.pin_parent(path, false)?;
+        let (item, _) = self.open_deletable_checked(&parent, &parent.leaf_name)?;
         let trash_name = format!("{DELETE_TRASH_PREFIX}{token}");
         rename_relative(item.raw(), parent.handle.raw(), &trash_name, false)
     }
@@ -1628,18 +1620,7 @@ impl TrustedRoot {
             Err(error) => return Err(error),
         }
         let trash_name = format!("{DELETE_TRASH_PREFIX}{token}");
-        let item = nt_open_segment(
-            parent.handle.raw(),
-            &trash_name,
-            FILE_READ_ATTRIBUTES | DELETE,
-            0,
-            FILE_OPEN,
-            FILE_OPEN_FOR_BACKUP_INTENT,
-        )?;
-        let (identity, _, _) = query_handle_meta(item.raw())?;
-        if identity.volume_serial != self.identity.volume_serial {
-            return Err(FsError::LinkNotAllowed);
-        }
+        let (item, identity) = self.open_deletable_checked(&parent, &trash_name)?;
         // No replacement flag: a concurrent file created at `path` wins.
         rename_relative(item.raw(), parent.handle.raw(), &parent.leaf_name, false)?;
         let restored = nt_open_segment(
@@ -1661,18 +1642,7 @@ impl TrustedRoot {
     /// with a no-replace handle rename, or left intact under its private name.
     pub fn recycle_path(&self, path: &RelativePath) -> Result<(), FsError> {
         let parent = self.pin_parent(path, false)?;
-        let item = nt_open_segment(
-            parent.handle.raw(),
-            &parent.leaf_name,
-            FILE_READ_ATTRIBUTES | DELETE,
-            0,
-            FILE_OPEN,
-            FILE_OPEN_FOR_BACKUP_INTENT,
-        )?;
-        let (identity, _, _) = query_handle_meta(item.raw())?;
-        if identity.volume_serial != self.identity.volume_serial {
-            return Err(FsError::LinkNotAllowed);
-        }
+        let (item, identity) = self.open_deletable_checked(&parent, &parent.leaf_name)?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         let stage_name = format!("{RECYCLE_STAGE_PREFIX}{token}");
         rename_relative(item.raw(), parent.handle.raw(), &stage_name, false)?;
@@ -1748,40 +1718,14 @@ impl TrustedRoot {
     }
 
     pub fn read_file(&self, path: &RelativePath) -> Result<ReadOutput, FsError> {
-        let limit = MAX_READ_BYTES;
-        let parent = self.pin_parent(path, false)?;
-        if !list_parent_artifacts(parent.handle.raw(), &parent.leaf_name)?.is_empty() {
-            return Err(FsError::RecoveryRequired);
-        }
-        let file = nt_open_segment(
-            parent.handle.raw(),
-            &parent.leaf_name,
-            FILE_READ_DATA | FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ,
-            FILE_OPEN,
-            FILE_NON_DIRECTORY_FILE,
-        )?;
-        read_from_handle(file.raw(), self.identity.volume_serial, limit)
+        self.read_file_bounded(path, MAX_READ_BYTES)
     }
 
     pub fn read_file_pdf(&self, path: &RelativePath) -> Result<ReadOutput, FsError> {
-        let limit = MAX_PDF_BYTES;
         if !path.as_str().to_ascii_lowercase().ends_with(".pdf") {
             return Err(FsError::InvalidPath);
         }
-        let parent = self.pin_parent(path, false)?;
-        if !list_parent_artifacts(parent.handle.raw(), &parent.leaf_name)?.is_empty() {
-            return Err(FsError::RecoveryRequired);
-        }
-        let file = nt_open_segment(
-            parent.handle.raw(),
-            &parent.leaf_name,
-            FILE_READ_DATA | FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ,
-            FILE_OPEN,
-            FILE_NON_DIRECTORY_FILE,
-        )?;
-        read_pdf_from_handle(file.raw(), self.identity.volume_serial, limit)
+        self.read_workspace_file(path, MAX_PDF_BYTES, true)
     }
 
     pub fn write_file(
@@ -1820,10 +1764,10 @@ impl TrustedRoot {
             FILE_NON_DIRECTORY_FILE,
         ) {
             Ok(handle) => {
-                let current = read_from_handle(handle.raw(), self.identity.volume_serial, limit)?;
+                let current = hash_from_handle(handle.raw(), self.identity.volume_serial, limit)?;
                 match expected_revision {
                     Some(exp) if exp == &current.revision => {
-                        Some((handle, current.identity, current.bytes.len() as u64))
+                        Some((handle, current.identity, current.len))
                     }
                     exp => {
                         return Err(FsError::RevisionConflict {
@@ -1918,23 +1862,26 @@ impl TrustedRoot {
                 return Err(FsError::RecoveryRequired);
             }
         };
+        let abort_stage = |fallback: FsError| -> FsError {
+            if mark_delete_on_close(stage.raw()).is_err()
+                || mark_delete_on_close(txn.raw()).is_err()
+            {
+                FsError::RecoveryRequired
+            } else {
+                fallback
+            }
+        };
         if (parent_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
             || parent_now != parent.identity
             || self.verify_alive().is_err()
         {
-            let s_del = mark_delete_on_close(stage.raw());
-            let t_del = mark_delete_on_close(txn.raw());
-            if s_del.is_err() || t_del.is_err() {
-                return Err(FsError::RecoveryRequired);
-            }
-            return Err(FsError::StaleWorkspace);
+            return Err(abort_stage(FsError::StaleWorkspace));
         }
         if let Some((target_handle, target_id, target_size)) = existing {
             let (cur_id, cur_attrs, cur_size) = match query_handle_meta(target_handle.raw()) {
                 Ok(meta) => meta,
                 Err(_) => {
-                    let _ = mark_delete_on_close(stage.raw());
-                    let _ = mark_delete_on_close(txn.raw());
+                    let _ = abort_stage(FsError::RecoveryRequired);
                     return Err(FsError::RecoveryRequired);
                 }
             };
@@ -1942,22 +1889,12 @@ impl TrustedRoot {
                 || (cur_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
                 || cur_size != target_size
             {
-                let s_del = mark_delete_on_close(stage.raw());
-                let t_del = mark_delete_on_close(txn.raw());
-                if s_del.is_err() || t_del.is_err() {
-                    return Err(FsError::RecoveryRequired);
-                }
-                return Err(FsError::StaleWorkspace);
+                return Err(abort_stage(FsError::StaleWorkspace));
             }
             if let Err(err) =
                 rename_relative(target_handle.raw(), parent.handle.raw(), &bak_name, false)
             {
-                let s_del = mark_delete_on_close(stage.raw());
-                let t_del = mark_delete_on_close(txn.raw());
-                if s_del.is_err() || t_del.is_err() {
-                    return Err(FsError::RecoveryRequired);
-                }
-                return Err(err);
+                return Err(abort_stage(err));
             }
             if let Some(barrier) = after_backup_rename {
                 barrier(&parent);
@@ -2059,7 +1996,7 @@ impl TrustedRoot {
             FILE_OPEN,
             FILE_NON_DIRECTORY_FILE,
         )?;
-        let current = read_from_handle(file.raw(), self.identity.volume_serial, limit)?;
+        let current = hash_from_handle(file.raw(), self.identity.volume_serial, limit)?;
         if &current.revision != expected_revision {
             return Err(FsError::RevisionConflict {
                 expected: Some(expected_revision.clone()),
@@ -2239,6 +2176,14 @@ fn read_from_handle(
     expected_vol: u64,
     limit: usize,
 ) -> Result<ReadOutput, FsError> {
+    read_checked_handle(handle, expected_vol, limit, false)
+}
+
+fn hash_from_handle(
+    handle: HANDLE,
+    expected_vol: u64,
+    limit: usize,
+) -> Result<FileDigest, FsError> {
     let capped_limit = limit.min(MAX_READ_CAP_BYTES);
     let (identity, attrs, size) = query_handle_meta(handle)?;
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
@@ -2253,11 +2198,13 @@ fn read_from_handle(
             limit: capped_limit,
         });
     }
-    let initial_cap = (size as usize)
-        .min(capped_limit)
-        .min(INITIAL_READ_CAP_BYTES);
-    let mut bytes = Vec::with_capacity(initial_cap);
+    let mut hasher = Sha256::new();
+    hasher.update(b"modutex-rev-v1:");
+    hasher.update(identity.volume_serial.to_le_bytes());
+    hasher.update(identity.file_id.to_le_bytes());
+    hasher.update(size.to_le_bytes());
     let mut chunk = [0u8; 64 * 1024];
+    let mut total = 0usize;
     loop {
         let mut read = 0u32;
         if unsafe {
@@ -2275,46 +2222,36 @@ fn read_from_handle(
         if read == 0 {
             break;
         }
-        let new_len = bytes
-            .len()
-            .checked_add(read as usize)
-            .ok_or(FsError::FileTooLarge {
-                size: u64::MAX,
-                limit: capped_limit,
-            })?;
+        let new_len = total + read as usize;
         if new_len > capped_limit {
             return Err(FsError::FileTooLarge {
                 size: new_len as u64,
                 limit: capped_limit,
             });
         }
-        bytes
-            .try_reserve(read as usize)
-            .map_err(|_| FsError::FileTooLarge {
-                size: new_len as u64,
-                limit: capped_limit,
-            })?;
-        bytes.extend_from_slice(&chunk[..read as usize]);
+        hasher.update(&chunk[..read as usize]);
+        total = new_len;
     }
     let (after_id, after_attrs, after_size) = query_handle_meta(handle)?;
     if (after_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
         || after_id != identity
-        || after_size != bytes.len() as u64
+        || after_size != total as u64
+        || total as u64 != size
     {
         return Err(FsError::StaleWorkspace);
     }
-    let revision = compute_identity_revision(identity, &bytes);
-    Ok(ReadOutput {
-        bytes,
-        revision,
+    Ok(FileDigest {
+        revision: revision_from_digest(hasher.finalize()),
         identity,
+        len: total as u64,
     })
 }
 
-fn read_pdf_from_handle(
+fn read_checked_handle(
     handle: HANDLE,
     expected_vol: u64,
     limit: usize,
+    require_pdf: bool,
 ) -> Result<ReadOutput, FsError> {
     let capped_limit = limit.min(MAX_READ_CAP_BYTES);
     let (identity, attrs, size) = query_handle_meta(handle)?;
@@ -2330,30 +2267,13 @@ fn read_pdf_from_handle(
             limit: capped_limit,
         });
     }
-    if size < 5 {
+    if require_pdf && size < 5 {
         return Err(FsError::InvalidPath);
     }
+    let initial_cap = (size as usize).min(INITIAL_READ_CAP_BYTES);
+    let mut bytes = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
-    let mut read = 0u32;
-    if unsafe {
-        ReadFile(
-            handle,
-            chunk.as_mut_ptr(),
-            chunk.len() as u32,
-            &mut read,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(map_win32_error(unsafe { GetLastError() }));
-    }
-    if (read as usize) < 5 || !chunk[..read as usize].starts_with(b"%PDF-") {
-        return Err(FsError::InvalidPath);
-    }
-    let initial_cap = (size as usize).min(capped_limit);
-    let mut bytes = Vec::with_capacity(initial_cap.min(INITIAL_READ_CAP_BYTES));
-    bytes.extend_from_slice(&chunk[..read as usize]);
-    while bytes.len() < size as usize {
+    loop {
         let mut read = 0u32;
         if unsafe {
             ReadFile(
@@ -2367,16 +2287,17 @@ fn read_pdf_from_handle(
         {
             return Err(map_win32_error(unsafe { GetLastError() }));
         }
+        if bytes.is_empty() {
+            if require_pdf && !chunk[..read as usize].starts_with(b"%PDF-") {
+                return Err(FsError::InvalidPath);
+            }
+            bytes.reserve(initial_cap);
+        }
         if read == 0 {
             break;
         }
-        let new_len = bytes
-            .len()
-            .checked_add(read as usize)
-            .ok_or(FsError::FileTooLarge {
-                size: u64::MAX,
-                limit: capped_limit,
-            })?;
+        // The accumulated bytes are capped at 64 MiB and each read at 64 KiB.
+        let new_len = bytes.len() + read as usize;
         if new_len > capped_limit {
             return Err(FsError::FileTooLarge {
                 size: new_len as u64,
@@ -2390,6 +2311,9 @@ fn read_pdf_from_handle(
                 limit: capped_limit,
             })?;
         bytes.extend_from_slice(&chunk[..read as usize]);
+        if require_pdf && bytes.len() >= size as usize {
+            break;
+        }
     }
     let (after_id, after_attrs, after_size) = query_handle_meta(handle)?;
     if (after_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
@@ -2463,81 +2387,45 @@ impl TrustedRoot {
         let mut aligned_buf = vec![0u64; DIR_BUFFER_BYTES / 8];
 
         while let Some((dir_handle, prefix, depth)) = stack.pop() {
-            let mut first = true;
-            loop {
-                let class = if first {
-                    FileIdBothDirectoryRestartInfo
-                } else {
-                    FileIdBothDirectoryInfo
+            for_each_dir_record(dir_handle.raw(), &mut aligned_buf, true, None, |record| {
+                if is_any_recovery_artifact(&record.name)
+                    || record.name.eq_ignore_ascii_case(".git")
+                    || record.name.eq_ignore_ascii_case("node_modules")
+                    || (prefix.is_none() && record.name.eq_ignore_ascii_case("output"))
+                {
+                    return Ok(());
+                }
+                let relative = match &prefix {
+                    Some(parent) => format!("{parent}/{}", record.name),
+                    None => record.name.clone(),
                 };
-                first = false;
-                let ok = unsafe {
-                    GetFileInformationByHandleEx(
+                let path = RelativePath::parse(&relative).map_err(|_| FsError::InvalidPath)?;
+                if entries.len() >= entry_limit {
+                    return Err(FsError::TreeTooLarge);
+                }
+                if record.is_dir {
+                    let child_depth = depth.checked_add(1).ok_or(FsError::TreeTooDeep)?;
+                    if child_depth > depth_limit {
+                        return Err(FsError::TreeTooDeep);
+                    }
+                    let child = self.open_verified_child_dir(
                         dir_handle.raw(),
-                        class,
-                        aligned_buf.as_mut_ptr().cast(),
-                        DIR_BUFFER_BYTES as u32,
-                    )
-                };
-                if ok == 0 {
-                    let error = unsafe { GetLastError() };
-                    if error == ERROR_NO_MORE_FILES {
-                        break;
-                    }
-                    return Err(map_win32_error(error));
+                        &record.name,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    )?;
+                    entries.push(FileEntry {
+                        path: path.clone(),
+                        kind: FileKind::Directory,
+                    });
+                    stack.push((child, Some(path), child_depth));
+                } else {
+                    entries.push(FileEntry {
+                        path,
+                        kind: FileKind::File,
+                    });
                 }
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), DIR_BUFFER_BYTES)
-                };
-                for record in parse_dir_buffer_raw(bytes, true)? {
-                    if is_any_recovery_artifact(&record.name)
-                        || record.name.eq_ignore_ascii_case(".git")
-                        || record.name.eq_ignore_ascii_case("node_modules")
-                        || (prefix.is_none() && record.name.eq_ignore_ascii_case("output"))
-                    {
-                        continue;
-                    }
-                    let relative = match &prefix {
-                        Some(parent) => format!("{parent}/{}", record.name),
-                        None => record.name.clone(),
-                    };
-                    let path = RelativePath::parse(&relative).map_err(|_| FsError::InvalidPath)?;
-                    if entries.len() >= entry_limit {
-                        return Err(FsError::TreeTooLarge);
-                    }
-
-                    if record.is_dir {
-                        let child_depth = depth.checked_add(1).ok_or(FsError::TreeTooDeep)?;
-                        if child_depth > depth_limit {
-                            return Err(FsError::TreeTooDeep);
-                        }
-                        let child = nt_open_segment(
-                            dir_handle.raw(),
-                            &record.name,
-                            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            FILE_OPEN,
-                            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
-                        )?;
-                        let (identity, attributes, _) = query_handle_meta(child.raw())?;
-                        if (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-                            || identity.volume_serial != self.identity.volume_serial
-                        {
-                            return Err(FsError::LinkNotAllowed);
-                        }
-                        entries.push(FileEntry {
-                            path: path.clone(),
-                            kind: FileKind::Directory,
-                        });
-                        stack.push((child, Some(path), child_depth));
-                    } else {
-                        entries.push(FileEntry {
-                            path,
-                            kind: FileKind::File,
-                        });
-                    }
-                }
-            }
+                Ok(())
+            })?;
         }
         entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
         Ok(entries)
@@ -2550,10 +2438,15 @@ impl TrustedRoot {
         path: &RelativePath,
         maximum: usize,
     ) -> Result<ReadOutput, FsError> {
-        let parent = self.pin_parent(path, false)?;
-        if !list_parent_artifacts(parent.handle.raw(), &parent.leaf_name)?.is_empty() {
-            return Err(FsError::RecoveryRequired);
-        }
+        self.read_workspace_file(path, maximum, false)
+    }
+
+    pub fn hash_file_bounded(
+        &self,
+        path: &RelativePath,
+        maximum: usize,
+    ) -> Result<FileDigest, FsError> {
+        let parent = self.pin_clean_parent(path)?;
         let file = nt_open_segment(
             parent.handle.raw(),
             &parent.leaf_name,
@@ -2562,7 +2455,53 @@ impl TrustedRoot {
             FILE_OPEN,
             FILE_NON_DIRECTORY_FILE,
         )?;
-        read_from_handle(file.raw(), self.identity.volume_serial, maximum)
+        hash_from_handle(file.raw(), self.identity.volume_serial, maximum)
+    }
+
+    pub fn stat_file_stamp(&self, path: &RelativePath) -> Result<FileStamp, FsError> {
+        let parent = self.pin_clean_parent(path)?;
+        let file = nt_open_segment(
+            parent.handle.raw(),
+            &parent.leaf_name,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        let (identity, attrs, size_bytes, last_write_time) =
+            crate::platform::file_identity::query_raw_handle_metadata_with_mtime(file.raw())
+                .map_err(|error| map_win32_error(error.raw_os_error().unwrap_or(1) as u32))?;
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || identity.volume_serial != self.identity.volume_serial
+        {
+            return Err(FsError::LinkNotAllowed);
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Err(FsError::IsADirectory);
+        }
+        Ok(FileStamp {
+            identity,
+            size_bytes,
+            last_write_time,
+        })
+    }
+
+    fn read_workspace_file(
+        &self,
+        path: &RelativePath,
+        maximum: usize,
+        require_pdf: bool,
+    ) -> Result<ReadOutput, FsError> {
+        let parent = self.pin_clean_parent(path)?;
+        let file = nt_open_segment(
+            parent.handle.raw(),
+            &parent.leaf_name,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        read_checked_handle(file.raw(), self.identity.volume_serial, maximum, require_pdf)
     }
 }
 

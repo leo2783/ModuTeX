@@ -56,19 +56,28 @@
 	let languageBusy = $state(false);
 	let languageIssue = $state('');
 	let languageNote = $state('');
+	async function commitMainDocPatches(
+		snapshot: MarginSnapshot,
+		document: SourceDocument,
+		port: FileDesktopPort,
+		owner: WorkspaceInfo,
+		patches: readonly SourcePatch[]
+	) {
+		if (snapshot.kind === 'editor') {
+			if (!source || source.documentId !== document.documentId || source.version !== document.version || comparablePath(sourcePath) !== comparablePath(snapshot.path)) throw new Error('STALE_SOURCE');
+			if (patches.length && !onApplySourcePatches({ documentId: document.documentId, version: document.version }, patches)) throw new Error('STALE_SOURCE');
+		} else if (patches.length) {
+			const updated = document.apply({ expectedVersion: document.version, patches }).document;
+			await port.writeFile({ workspaceId: owner.id, path: snapshot.path, bytes: updated.toBytes(), expectedRevision: snapshot.receipt.revision, documentId: updated.documentId, documentVersion: updated.version });
+		}
+	}
 	async function applyBilingual() {
 		const snapshot = marginSnapshot, document = dateDocument, port = desktop, owner = workspace;
 		if (!snapshot || !document || !port || !owner || languageBusy || marginBusy || dateBusy || sourceCommandDisabled || marginStale || mainFile !== (config?.mainFile ?? '')) return;
 		languageBusy = true; languageIssue = ''; languageNote = '';
 		try {
 			const patches = planBilingualPatches(document);
-			if (snapshot.kind === 'editor') {
-				if (!source || source.documentId !== document.documentId || source.version !== document.version || comparablePath(sourcePath) !== comparablePath(snapshot.path)) throw new Error('STALE_SOURCE');
-				if (patches.length && !onApplySourcePatches({ documentId: document.documentId, version: document.version }, patches)) throw new Error('STALE_SOURCE');
-			} else if (patches.length) {
-				const updated = document.apply({ expectedVersion: document.version, patches }).document;
-				await port.writeFile({ workspaceId: owner.id, path: snapshot.path, bytes: updated.toBytes(), expectedRevision: snapshot.receipt.revision, documentId: updated.documentId, documentVersion: updated.version });
-			}
+			await commitMainDocPatches(snapshot, document, port, owner, patches);
 			languageNote = patches.length
 				? t('中英文排版已套用。儲存後以託管引擎或 XeLaTeX 重新編譯。首次使用需下載字型與套件。', 'Chinese and English typesetting enabled. Save and recompile with the managed engine or XeLaTeX. Fonts and packages download on first use.')
 				: t('文件已有中文排版設定，請依原始碼中的字型設定編譯。', 'The document already configures Chinese typesetting. Compile using its existing font settings.');
@@ -86,17 +95,10 @@
 		if (!snapshot || !document || !port || !owner || dateMode === 'custom' || dateBusy || sourceCommandDisabled || marginStale || mainFile !== (config?.mainFile ?? '')) return;
 		dateBusy = true; dateIssue = ''; dateNote = '';
 		try {
-			const patches = planDocumentDatePatches(document,dateMode);
-			if (snapshot.kind === 'editor') {
-				if (!source || source.documentId !== document.documentId || source.version !== document.version || comparablePath(sourcePath) !== comparablePath(snapshot.path)) throw new Error('STALE_SOURCE');
-				if (patches.length && !onApplySourcePatches({documentId:document.documentId,version:document.version},patches)) throw new Error('STALE_SOURCE');
-			} else if (patches.length) {
-				const updated = document.apply({expectedVersion:document.version,patches}).document;
-				await port.writeFile({workspaceId:owner.id,path:snapshot.path,bytes:updated.toBytes(),expectedRevision:snapshot.receipt.revision,documentId:updated.documentId,documentVersion:updated.version});
-			}
+			await commitMainDocPatches(snapshot, document, port, owner, planDocumentDatePatches(document, dateMode));
 			dateNote = t('日期設定已套用至主文件；儲存並重新編譯後生效。', 'Date settings applied to the main file. Save and recompile.');
 			dateTouched = false;
-			await loadPageMargins(snapshot.path,source,!!source && comparablePath(sourcePath) === comparablePath(snapshot.path));
+			await loadPageMargins(snapshot.path, source, !!source && comparablePath(sourcePath) === comparablePath(snapshot.path));
 		} catch { dateIssue = t('日期未套用。文件可能已變更，請重新載入後再試。', 'Date was not applied. The file may have changed. Reload and try again.'); }
 		finally { dateBusy = false; }
 	}

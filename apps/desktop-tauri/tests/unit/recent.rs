@@ -5,35 +5,7 @@ use crate::schemas::protocol::{WorkspaceId, MAX_SAFE_INTEGER};
 use serde_json::{json, Value};
 use std::sync::{atomic::AtomicUsize, mpsc};
 
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let dir = env::temp_dir().join(format!(
-            "modutex-g2-recent-{prefix}-{}-{}",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        fs::create_dir_all(&dir).expect("create temp test dir");
-        Self { path: dir }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn ts(val: u64) -> Timestamp {
-    Timestamp::new(val).expect("valid timestamp")
-}
+use crate::test_support::{ts, TempTestDir as TempDirGuard};
 
 fn create_tex_file(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
     fs::create_dir_all(dir).expect("create parent dir");

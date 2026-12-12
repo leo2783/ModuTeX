@@ -121,17 +121,17 @@ pub(super) fn append_log_line(log: &str, line: &str) -> String {
 }
 
 pub(super) fn truncate_log_tail(value: &str, maximum: usize) -> (String, bool) {
-    let count = value.chars().count();
-    if count <= maximum {
+    if value.len() <= maximum || value.chars().count() <= maximum {
         return (value.to_owned(), false);
     }
     let marker = "[earlier compile log output truncated]\n";
-    let keep = maximum.saturating_sub(marker.chars().count());
-    let tail = value
-        .chars()
-        .skip(count.saturating_sub(keep))
-        .collect::<String>();
-    (format!("{marker}{tail}"), true)
+    let keep = maximum.saturating_sub(marker.len());
+    let start = value
+        .char_indices()
+        .rev()
+        .nth(keep)
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    (format!("{marker}{}", &value[start..]), true)
 }
 
 pub(super) fn strip_terminal_controls(value: &str) -> String {
@@ -172,11 +172,11 @@ pub(super) fn strip_terminal_controls(value: &str) -> String {
     output
 }
 
-pub(super) fn replace_case_insensitive(input: &str, needle: &str, replacement: &str) -> String {
+pub(super) fn replace_case_insensitive(input: String, needle: &str, replacement: &str) -> String {
     if needle.is_empty() || needle.len() > input.len() {
-        return input.to_owned();
+        return input;
     }
-    let mut output = String::with_capacity(input.len());
+    let mut output = String::new();
     let mut cursor = 0usize;
     for (start, _) in input.char_indices() {
         if start < cursor {
@@ -192,13 +192,16 @@ pub(super) fn replace_case_insensitive(input: &str, needle: &str, replacement: &
             cursor = end;
         }
     }
+    if cursor == 0 {
+        return input;
+    }
     output.push_str(&input[cursor..]);
     output
 }
 
 pub(super) fn parse_diagnostics(
     log: &str,
-    snapshot: &CompileSourceSnapshot,
+    snapshot: &CompileSourceSnapshot<'_>,
     entry_path: &RelativePath,
 ) -> Vec<Diagnostic> {
     let known_paths = snapshot
@@ -321,6 +324,9 @@ pub(super) fn parse_diagnostics(
 }
 
 pub(super) fn diagnostic_marker(line: &str) -> Option<(Severity, usize)> {
+    if !line.contains(':') {
+        return None;
+    }
     let lower = line.to_ascii_lowercase();
     for (marker, severity) in [
         ("error:", Severity::Error),
@@ -340,40 +346,33 @@ pub(super) fn parse_location_diagnostic(
     known_paths: &HashSet<String>,
     entry_path: &RelativePath,
 ) -> Option<Diagnostic> {
-    for (colon, character) in payload.char_indices() {
-        if character != ':' {
-            continue;
-        }
-        let (line_number, after_line) = parse_number_field(&payload[colon + 1..])?;
-        let path_text = payload[..colon].trim().trim_matches('"');
-        let (column, message) = match parse_number_field(after_line) {
-            Some((column, rest)) => (Position::new(column).ok(), rest.trim()),
-            None => (None, after_line.trim()),
-        };
-        let path = map_diagnostic_path(path_text, known_paths, entry_path);
-        let line = Position::new(line_number).ok();
-        return Some(Diagnostic {
-            severity,
-            message: bounded_diagnostic_message(message),
-            path,
-            line,
-            column: if line.is_some() { column } else { None },
-        });
-    }
-    None
+    let (path_text, location) = payload.split_once(':')?;
+    let (line_number, after_line) = parse_number_field(location)?;
+    let path_text = path_text.trim().trim_matches('"');
+    let (column, message) = match parse_number_field(after_line) {
+        Some((column, rest)) => (Position::new(column).ok(), rest.trim()),
+        None => (None, after_line.trim()),
+    };
+    let path = map_diagnostic_path(path_text, known_paths, entry_path);
+    let line = Position::new(line_number).ok();
+    Some(Diagnostic {
+        severity,
+        message: bounded_diagnostic_message(message),
+        path,
+        line,
+        column: if line.is_some() { column } else { None },
+    })
 }
 
 pub(super) fn parse_number_field(value: &str) -> Option<(u64, &str)> {
+    let (number, rest) = leading_number(value)?;
+    Some((number, rest.strip_prefix(':')?))
+}
+
+fn leading_number(value: &str) -> Option<(u64, &str)> {
     let value = value.trim_start();
-    let digits = value
-        .char_indices()
-        .take_while(|(_, character)| character.is_ascii_digit())
-        .map(|(index, character)| index + character.len_utf8())
-        .last()?;
-    if !value[digits..].starts_with(':') {
-        return None;
-    }
-    Some((value[..digits].parse::<u64>().ok()?, &value[digits + 1..]))
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    Some((value[..digits].parse().ok()?, &value[digits..]))
 }
 
 pub(super) fn map_diagnostic_path(
@@ -402,13 +401,7 @@ pub(super) fn map_diagnostic_path(
 }
 
 pub(super) fn parse_position(value: &str) -> Option<Position> {
-    let value = value.trim_start();
-    let digits = value
-        .char_indices()
-        .take_while(|(_, character)| character.is_ascii_digit())
-        .map(|(index, character)| index + character.len_utf8())
-        .last()?;
-    Position::new(value[..digits].parse::<u64>().ok()?).ok()
+    Position::new(leading_number(value)?.0).ok()
 }
 
 pub(super) fn push_diagnostic(

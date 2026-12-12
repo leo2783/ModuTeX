@@ -1,0 +1,307 @@
+"file","line","kind","target","expression"
+"apps/frontend/tests/app/app-lifecycle.test.ts","78","single","{
+	JSDOM: new (
+		html?: string,
+		options?: { url?: string; storageQuota?: number; pretendToBeVisual?: boolean }
+	) => {
+		window: DOMWindow;
+	};
+}","require('jsdom')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","171","double","EventListener","callback as unknown"
+"apps/frontend/tests/app/app-lifecycle.test.ts","171","single","unknown","callback"
+"apps/frontend/tests/app/app-lifecycle.test.ts","174","double","EventListener","callback as unknown"
+"apps/frontend/tests/app/app-lifecycle.test.ts","174","single","unknown","callback"
+"apps/frontend/tests/app/app-lifecycle.test.ts","274","single","keyof DOMWindow","key"
+"apps/frontend/tests/app/app-lifecycle.test.ts","309","single","ClientModule","(await import(bundleUrl))"
+"apps/frontend/tests/app/app-lifecycle.test.ts","479","single","SaveAsRequest","request"
+"apps/frontend/tests/app/app-lifecycle.test.ts","491","single","CompileRequest","request"
+"apps/frontend/tests/app/app-lifecycle.test.ts","741","single","CompilePlan | null","compilePlan"
+"apps/frontend/tests/app/app-lifecycle.test.ts","839","single","HTMLSelectElement | null","dom.window.document.getElementById('language-value')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","855","single","HTMLInputElement | null","dom.window.document.getElementById('source-font-size')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","862","single","HTMLElement","dom.window.document.querySelector('.app')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","872","single","HTMLButtonElement | null","dom.window.document.querySelector('button.restore-button')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","905","single","HTMLInputElement | null","dom.window.document.getElementById('source-font-size')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","931","single","HTMLSelectElement | null","dom.window.document.getElementById('language-value')"
+"apps/frontend/tests/app/app-lifecycle.test.ts","1183","single","HTMLElement","container.querySelector('main.workbench')"
+"apps/frontend/tests/compile/compile-settings.test.ts","17","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/compile/compile-settings.test.ts","117","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (instance: unknown) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	CompileSettings: unknown;
+}","(await import( pathToFileURL(path.join(tempDir, 'compile-settings-client.mjs')).href ))"
+"apps/frontend/tests/compile/compile-settings.test.ts","193","single","HTMLSelectElement | null","target.querySelector('#compile-main-file')"
+"apps/frontend/tests/compile/compile-settings.test.ts","199","single","HTMLSelectElement","target.querySelector('#compile-profile')"
+"apps/frontend/tests/editor/cell-transitions.test.ts","90","single","HTMLButtonElement","fixture.toolbar.querySelector('[title=""Insert above""]')"
+"apps/frontend/tests/editor/cell-transitions.test.ts","92","single","HTMLButtonElement","above.parentElement!.querySelector('.cell-menu-btn')"
+"apps/frontend/tests/editor/cell-transitions.test.ts","155","single","HTMLButtonElement","[...fixture.toolbar.querySelectorAll('button')].find((button: any) => button.textContent === 'Cancel editing')"
+"apps/frontend/tests/editor/code-panel.test.ts","17","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/editor/code-panel.test.ts","117","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (instance: unknown) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	CodePanel: unknown;
+}","(await import(pathToFileURL(path.join(tempDir, 'code-panel-client.mjs')).href))"
+"apps/frontend/tests/editor/code-panel.test.ts","151","single","HTMLTextAreaElement","target.querySelector('#code-source-input')"
+"apps/frontend/tests/editor/code-panel.test.ts","160","single","HTMLButtonElement","target.querySelector('.btn-confirm')"
+"apps/frontend/tests/editor/notebook-cells.test.ts","257","single","number","node.attrs.from"
+"apps/frontend/tests/editor/notebook-cells.test.ts","257","single","number","node.attrs.to"
+"apps/frontend/tests/editor/notebook-cells.test.ts","295","single","HTMLElement","nodeDOM"
+"apps/frontend/tests/editor/notebook-cells.test.ts","386","single","NodeSelection","mounted.visual.view.state.selection"
+"apps/frontend/tests/editor/notebook-cells.test.ts","581","single","HTMLElement","domNode"
+"apps/frontend/tests/editor/notebook-cells.test.ts","588","single","Text","next"
+"apps/frontend/tests/editor/shortcuts.test.ts","45","never","never","'arbitrary-shell'"
+"apps/frontend/tests/editor/structure-client.test.ts","66","single","HTMLElement","dom.window.document.getElementById('target')"
+"apps/frontend/tests/editor/structure-client.test.ts","89","single","HTMLButtonElement","target.querySelector(`[data-structure=""${kind}""]`)"
+"apps/frontend/tests/editor/structure-client.test.ts","117","single","HTMLButtonElement","target.querySelector(`.modes button[aria-label=""${label}""]`)"
+"apps/frontend/tests/editor/visual-dom-stability.test.ts","21","single","HTMLElement","dom.window.document.getElementById('target')"
+"apps/frontend/tests/editor/visual-dom-stability.test.ts","31","single","HTMLButtonElement","target.querySelector('.visual-raw button')"
+"apps/frontend/tests/editor/visual-insertion.test.ts","175","single","HTMLElement | null","fixture.target.querySelector('.visual-cell-boundary')"
+"apps/frontend/tests/editor/visual-insertion.test.ts","177","single","HTMLButtonElement | null","boundary.querySelector('.boundary-trigger')"
+"apps/frontend/tests/editor/visual-insertion.test.ts","185","single","HTMLElement | null","boundary.querySelector('.boundary-menu')"
+"apps/frontend/tests/editor/visual-insertion.test.ts","189","single","HTMLButtonElement | null","menu.querySelector('.boundary-btn[aria-label=""插入公式""]')"
+"apps/frontend/tests/editor/visual-insertion.test.ts","201","single","HTMLButtonElement | null","menu.querySelector('.boundary-btn[aria-label=""插入文字段落""]')"
+"apps/frontend/tests/editor/visual-stored-marks.test.ts","23","single","HTMLElement","dom.window.document.getElementById('target')"
+"apps/frontend/tests/editor/visual-stored-marks.test.ts","109","single","SourceDocument['toBytes']","descriptor.value"
+"apps/frontend/tests/editor/visual-view.test.ts","211","single","HTMLButtonElement | null","target.querySelector('.visual-raw button')"
+"apps/frontend/tests/editor/visual-view.test.ts","212","single","HTMLButtonElement | null","target.querySelector('.visual-math:not(.visual-math-inline) button')"
+"apps/frontend/tests/editor/visual-view.test.ts","378","single","HTMLButtonElement | null","visualTarget.querySelector('.visual-raw button')"
+"apps/frontend/tests/editor/visual-view.test.ts","379","single","HTMLButtonElement | null","visualTarget.querySelector('.visual-math:not(.visual-math-inline) button')"
+"apps/frontend/tests/editor/visual-view.test.ts","466","single","HTMLButtonElement | null","target.querySelector('.visual-raw button')"
+"apps/frontend/tests/editor/visual-view.test.ts","467","single","HTMLButtonElement | null","target.querySelector('.visual-math:not(.visual-math-inline) button')"
+"apps/frontend/tests/editor/visual-view.test.ts","592","single","HTMLButtonElement | null","visualTarget.querySelector('.visual-raw button')"
+"apps/frontend/tests/editor/visual-view.test.ts","593","single","HTMLButtonElement | null","visualTarget.querySelector('.visual-math:not(.visual-math-inline) button')"
+"apps/frontend/tests/editor/visual-view.test.ts","781","single","NodeListOf<HTMLElement>","visualTarget.querySelectorAll('.source-block')"
+"apps/frontend/tests/helpers/native-canvas-bridge.ts","45","double","(...args: unknown[]) => void","context.drawImage.bind(context) as unknown"
+"apps/frontend/tests/helpers/native-canvas-bridge.ts","45","single","unknown","context.drawImage.bind(context)"
+"apps/frontend/tests/helpers/native-canvas-bridge.ts","58","single","typeof context.drawImage","((source: CanvasImageSource, ...args: number[]) => { // A DOM canvas may have been resized after the caller obtained this // context. Resolv"
+"apps/frontend/tests/helpers/native-canvas-bridge.ts","55","single","HTMLCanvasElement","source"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","11","single","{
+	JSDOM: new (
+		html?: string,
+		options?: { url?: string; pretendToBeVisual?: boolean }
+	) => {
+		window: DOMWindow;
+	};
+}","require('jsdom')"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","134","single","(...args: unknown[]) => Promise<void>","destroyDescriptor.value"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","140","single","Promise<unknown>","Reflect.apply(originalPromiseGetter, this, [])"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","143","single","PublicLoadingTask","this"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","164","single","Promise<void>","Reflect.apply(originalDestroy, this, args)"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","190","single","(this: object, ...args: unknown[]) => PublicRenderTask","descriptor.value"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","195","single","PublicRenderTask","Reflect.apply(originalRender, this, args)"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","196","single","{ pageNumber?: number }","this"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","197","single","{ viewport?: { width?: number } } | undefined","args[0]"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","320","single","keyof DOMWindow","key"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","336","double","EventListener","callback as unknown"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","336","single","unknown","callback"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","339","double","EventListener","callback as unknown"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","339","single","unknown","callback"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","344","single","Record<string, unknown> & NativeCanvasFactory","require('@napi-rs/canvas')"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","346","double","Record<string, unknown>","win as unknown"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","346","single","unknown","win"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","347","double","Record<string, unknown>","globalThis as unknown"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","347","single","unknown","globalThis"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","372","double","number","setTimeout(() => callback(Date.now()), 0) as unknown"
+"apps/frontend/tests/helpers/pdf-jsdom-harness.ts","372","single","unknown","setTimeout(() => callback(Date.now()), 0)"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","18","single","{ code?: number }","error"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","19","single","{ stderr: string }","error"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","26","single","{ code?: number }","error"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","27","single","{ stdout: string }","error"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","148","single","NodeJS.ErrnoException","err"
+"apps/frontend/tests/infrastructure/test-discovery.test.ts","167","single","Error","err"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","37","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","158","single","keyof DOMWindow","key"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","191","double","EventListener","callback as unknown"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","191","single","unknown","callback"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","195","double","EventListener","callback as unknown"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","195","single","unknown","callback"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","233","single","HTMLElement","label.cloneNode(true)"
+"apps/frontend/tests/math/matrix-panel-client.test.ts","419","single","ClientModule","(await import(bundleUrl))"
+"apps/frontend/tests/navigation/diagnostic-navigation-client.test.ts","13","single","{
+	JSDOM: new (html: string, options: { url: string; pretendToBeVisual: boolean }) => {
+		window: Window & typeof globalThis & { close(): void };
+	};
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/navigation/diagnostic-navigation-client.test.ts","101","double","Record<string, unknown>","dom.window as unknown"
+"apps/frontend/tests/navigation/diagnostic-navigation-client.test.ts","101","single","unknown","dom.window"
+"apps/frontend/tests/navigation/diagnostic-navigation-client.test.ts","241","single","Promise<ClientRuntime>","import(pathToFileURL(bundleFile).href)"
+"apps/frontend/tests/navigation/page-navigation.test.ts","243","single","{
+	mount: <T, P extends Record<string, unknown>>(component: unknown, options: { target: HTMLElement; props?: P }) => T;
+	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	HelpHarness: unknown;
+	ReleaseHarness: unknown;
+}","(await import(bundleUrl))"
+"apps/frontend/tests/navigation/page-navigation.test.ts","281","single","HTMLHeadingElement","dom.window.document.querySelector('#help-heading')"
+"apps/frontend/tests/navigation/page-navigation.test.ts","301","single","HTMLAnchorElement","container.querySelector('nav a[href=""#/help/shortcuts""]')"
+"apps/frontend/tests/navigation/page-navigation.test.ts","357","single","HTMLHeadingElement","dom.window.document.querySelector('#release-heading')"
+"apps/frontend/tests/navigation/page-navigation.test.ts","358","single","HTMLHeadingElement","dom.window.document.querySelector('#version-heading')"
+"apps/frontend/tests/navigation/page-navigation.test.ts","379","single","HTMLAnchorElement[]","Array.from(container.querySelectorAll('aside .version-nav-link'))"
+"apps/frontend/tests/navigation/page-navigation.test.ts","389","single","HTMLAnchorElement","container.querySelector('aside a[href=""#/release-notes/limitations""]')"
+"apps/frontend/tests/navigation/page-navigation.test.ts","410","single","HTMLHeadingElement","dom.window.document.querySelector('#version-heading')"
+"apps/frontend/tests/navigation/synctex-binding.test.ts","50","single","(keyof typeof identity)[]","Object.keys(identity)"
+"apps/frontend/tests/pdf/local-pdf-data.test.ts","17","single","typeof import('../../src/features/pdf/local-pdf-data.ts')","(await vite.ssrLoadModule( '/src/features/pdf/local-pdf-data.ts' ))"
+"apps/frontend/tests/pdf/local-pdf-data.test.ts","20","single","typeof import('../../src/features/pdf/resources.generated.ts')","(await vite.ssrLoadModule( '/src/features/pdf/resources.generated.ts' ))"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","159","single","PdfViewHarnessApi","(await import(bundleUrl))"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","162","single","object","Object.getPrototypeOf(probe)"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","165","single","{
+		getPage(pageNumber: number): Promise<{ cleanup(): unknown }>;
+	}","await within(probe.promise, 'the real PDF.js probe document to load')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","169","single","object","Object.getPrototypeOf(probePage)"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","199","single","HTMLDivElement | null","target.querySelector('.pdf-scroll')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","213","single","HTMLSelectElement | null","target.querySelector('.zoom select')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","356","single","object","renderPrototype"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","371","single","{ numPages: number }","await within(loading.promise, 'the real three-page PDF to load')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","390","single","HTMLInputElement | null","target.querySelector('input[type=""number""]')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","391","single","HTMLSelectElement | null","target.querySelector('.zoom select')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","490","single","object","renderPrototype"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","514","single","HTMLInputElement | null","target.querySelector('input[type=""number""]')"
+"apps/frontend/tests/pdf/pdf-client-race.test.ts","560","single","object","renderPrototype"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","210","single","PdfViewHarnessApi","(await import(bundleUrl))"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","284","double","FileList","[file] as unknown"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","284","single","unknown","[file]"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","313","single","object","Object.getPrototypeOf(probe)"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","407","single","HTMLDivElement | null","target.querySelector('.pdf-scroll')"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","410","single","HTMLCanvasElement | null","target.querySelector('canvas')"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","486","single","HTMLDivElement | null","target.querySelector('.pdf-scroll')"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","489","single","HTMLCanvasElement | null","target.querySelector('canvas')"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","500","single","HTMLDivElement | null","target.querySelector('.pdf-scroll')"
+"apps/frontend/tests/pdf/pdf-component-lifetime.test.ts","625","single","HTMLInputElement | null","target.querySelector('input[type=""file""][accept="".pdf""]')"
+"apps/frontend/tests/pdf/pdf-queue.test.ts","85","single","CanvasFactory","pdf.canvasFactory"
+"apps/frontend/tests/performance/editor-benchmark.ts","27","single","{
+	JSDOM: new (
+		html?: string,
+		options?: { url?: string; pretendToBeVisual?: boolean }
+	) => {
+		window: Window & typeof globalThis & { close(): void };
+	};
+}","require('jsdom')"
+"apps/frontend/tests/performance/editor-benchmark.ts","275","single","keyof typeof win","key"
+"apps/frontend/tests/settings/native-preferences.test.ts","8","single","Record<string, unknown>","globalThis"
+"apps/frontend/tests/settings/native-preferences.test.ts","29","single","{ key: string; value: unknown }","args?.request"
+"apps/frontend/tests/settings/preferences.test.ts","32","double","Window","window as unknown"
+"apps/frontend/tests/settings/preferences.test.ts","32","single","unknown","window"
+"apps/frontend/tests/settings/restore-preferences.test.ts","231","double","Window","window as unknown"
+"apps/frontend/tests/settings/restore-preferences.test.ts","231","single","unknown","window"
+"apps/frontend/tests/settings/settings-font-validation-client.test.ts","17","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/settings/settings-font-validation-client.test.ts","83","single","keyof DOMWindow","key"
+"apps/frontend/tests/settings/settings-font-validation-client.test.ts","193","single","typeof client","(await import(bundleUrl))"
+"apps/frontend/tests/settings/settings-navigation.test.ts","194","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	Settings: unknown;
+	Harness: unknown;
+}","(await import(bundleUrl))"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","8","single","{
+	JSDOM: new (html: string, options?: { url?: string; pretendToBeVisual?: boolean }) => {
+		window: Window & typeof globalThis & { close(): void };
+	};
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","48","double","Record<string, unknown>","dom.window as unknown"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","48","single","unknown","dom.window"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","113","double","typeof MouseEvent","dom.window.MouseEvent as unknown"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","113","single","unknown","dom.window.MouseEvent"
+"apps/frontend/tests/tables/table-edit-roundtrip-client.test.ts","272","single","{
+			TablePanelHarness: any;
+			mount: (component: any, options: { target: Element; props?: any }) => any;
+			unmount: (component: any) => Promise<void>;
+			flushSync: () => void;
+			tick: () => Promise<void>;
+		}","await boundedWait('Vite client bundle import', import(pathToFileURL(bundleFile).href), 30_000)"
+"apps/frontend/tests/tables/table-panel-client.test.ts","30","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/tables/table-panel-client.test.ts","145","double","Record<string, unknown>","win as unknown"
+"apps/frontend/tests/tables/table-panel-client.test.ts","145","single","unknown","win"
+"apps/frontend/tests/tables/table-panel-client.test.ts","174","double","EventListener","callback as unknown"
+"apps/frontend/tests/tables/table-panel-client.test.ts","174","single","unknown","callback"
+"apps/frontend/tests/tables/table-panel-client.test.ts","178","double","EventListener","callback as unknown"
+"apps/frontend/tests/tables/table-panel-client.test.ts","178","single","unknown","callback"
+"apps/frontend/tests/tables/table-panel-client.test.ts","302","single","ClientModule","(await import(bundleUrl))"
+"apps/frontend/tests/tables/table-pointer-client.test.ts","23","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/tables/table-pointer-client.test.ts","262","single","ClientModule","(await import(bundleUrl))"
+"apps/frontend/tests/tables/table-session-race.test.ts","35","single","{
+	JSDOM: new (html: string, options?: { url?: string; pretendToBeVisual?: boolean }) => {
+		window: BrowserWindow;
+	};
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/tables/table-session-race.test.ts","76","double","Record<string, unknown>","win as unknown"
+"apps/frontend/tests/tables/table-session-race.test.ts","76","single","unknown","win"
+"apps/frontend/tests/tables/table-session-race.test.ts","204","single","ClientModule","(await boundedWait('Vite TablePanel client import', import(pathToFileURL(bundleFile).href), 30_000))"
+"apps/frontend/tests/tables/table-session-race.test.ts","337","single","DOMRect","({ x: 0, y: 0, left: 0, top: 0, right: width, bottom: 36, width, height: 36, toJSON: () => ({}) })"
+"apps/frontend/tests/workspace/file-tree-create-context.test.ts","11","single","{
+	JSDOM: new (html: string, options: { url: string }) => { window: Window & typeof globalThis & { close(): void } };
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/workspace/file-tree-create-context.test.ts","52","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (component: unknown) => Promise<void>;
+	flushSync: () => void;
+	FileTreeHarness: unknown;
+}","await import(pathToFileURL(path.join(tempDir, 'file-tree-client.mjs')).href)"
+"apps/frontend/tests/workspace/git-panel.test.ts","16","single","{
+	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
+}","require('jsdom')"
+"apps/frontend/tests/workspace/git-panel.test.ts","155","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (instance: unknown) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	GitPanel: unknown;
+}","(await import(pathToFileURL(path.join(tempDir, 'git-panel-client.mjs')).href))"
+"apps/frontend/tests/workspace/parser-worker.test.ts","23","single","ArrayBuffer[]","transfer"
+"apps/frontend/tests/workspace/parser-worker.test.ts","91","single","ArrayBuffer[]","transfer"
+"apps/frontend/tests/workspace/parser-worker.test.ts","130","single","ArrayBuffer[]","transfer"
+"apps/frontend/tests/workspace/parser-worker.test.ts","159","single","ArrayBuffer[]","transfer"
+"apps/frontend/tests/workspace/tauri-terminal.test.ts","7","single","Record<string, unknown>","globalThis"
+"apps/frontend/tests/workspace/terminal-panel-layout.test.ts","11","single","{
+	JSDOM: new (html: string, options: { url: string; pretendToBeVisual: boolean }) => {
+		window: Window & typeof globalThis & { close(): void };
+	};
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/workspace/terminal-panel-layout.test.ts","92","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (component: unknown) => Promise<void>;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+	TerminalPanelHarness: unknown;
+}","await import(pathToFileURL(path.join(tempDir, 'terminal-panel-client.mjs')).href)"
+"apps/frontend/tests/workspace/workbench-file-watch-client.test.ts","47","single","{
+	JSDOM: new (html?: string, options?: { url?: string; pretendToBeVisual?: boolean }) => { window: BrowserWindow };
+}","require('jsdom')"
+"apps/frontend/tests/workspace/workbench-file-watch-client.test.ts","80","double","Record<string, unknown>","win as unknown"
+"apps/frontend/tests/workspace/workbench-file-watch-client.test.ts","80","single","unknown","win"
+"apps/frontend/tests/workspace/workbench-file-watch-client.test.ts","313","single","ClientModule","await import(pathToFileURL(join(buildDir, 'workbench-file-watch-client.mjs')).href)"
+"apps/frontend/tests/workspace/workbench-file-watch-client.test.ts","400","single","FileEvent","lastEvent"
+"apps/frontend/tests/workspace/workbench-layout-lifetime.test.ts","11","single","{
+	JSDOM: new (html: string, options: { url: string; pretendToBeVisual: boolean }) => {
+		window: Window & typeof globalThis & { close(): void };
+	};
+}","createRequire(import.meta.url)('jsdom')"
+"apps/frontend/tests/workspace/workbench-layout-lifetime.test.ts","66","double","Record<string, unknown>","dom.window as unknown"
+"apps/frontend/tests/workspace/workbench-layout-lifetime.test.ts","66","single","unknown","dom.window"
+"apps/frontend/tests/workspace/workbench-layout-lifetime.test.ts","177","single","Promise<ClientRuntime>","import(pathToFileURL(bundleFile).href)"
+"apps/frontend/tests/workspace/workbench-layout.test.ts","200","single","{
+	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
+	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	WorkbenchTestHarness: unknown;
+}","(await import(bundleUrl))"
+"apps/frontend/tests/workspace/workbench-layout.test.ts","496","single","typeof PointerEvent","Reflect.get(dom.window, 'PointerEvent')"
+"apps/frontend/tests/workspace/workbench-layout.test.ts","568","single","typeof PointerEvent","Reflect.get(dom.window, 'PointerEvent')"
+"packages/frontend-contracts/tests/recent.test.ts","74","single","keyof ReturnType<typeof entry>","field"

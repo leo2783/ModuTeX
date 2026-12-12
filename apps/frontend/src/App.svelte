@@ -33,6 +33,7 @@ import type { SourceDocument, SourcePatch, SourceProjection, SourceSpan } from '
 	// (for example, the replacement confirmation) once the workbench has loaded it.
 	let workbenchRuntime: WorkbenchRuntimeModule | null = null;
 	let workbenchRuntimeLoad: Promise<WorkbenchRuntimeModule> | null = null;
+	let workbenchPrewarmed = false;
 	function loadWorkbenchRuntime(): Promise<WorkbenchRuntimeModule> {
 		if (workbenchRuntime) return Promise.resolve(workbenchRuntime);
 		workbenchRuntimeLoad ??= import('./features/compile/workbench-runtime.ts').then((module) => {
@@ -43,6 +44,14 @@ import type { SourceDocument, SourcePatch, SourceProjection, SourceSpan } from '
 			throw error;
 		});
 		return workbenchRuntimeLoad;
+	}
+	function warmWorkbenchModules() {
+		if (workbenchPrewarmed || lifetime.signal.aborted) return;
+		workbenchPrewarmed = true;
+		void loadWorkbenchRuntime().catch(() => {});
+		void import('./components/WorkbenchChrome.svelte').catch(() => {});
+		void import('./features/source-editor/outline.ts').catch(() => {});
+		void import('./features/source-editor/SourceView.svelte').catch(() => {});
 	}
 
 	let workbenchPane = $state<'document' | 'pdf'>('document');
@@ -826,24 +835,27 @@ import type { SourceDocument, SourcePatch, SourceProjection, SourceSpan } from '
 			});
 		}
 		if (hasDesktopBridge) {
-			void Promise.all([
-				import('./features/files/desktop.ts'),
-				import('./features/files/workspace-files.ts')
-			]).then(([{ desktopFiles }, { tauriWorkspaceFiles }]) => {
+			performance.mark?.('modutex:desktop-bridge-start');
+			void import('./features/files/desktop.ts').then(({ desktopFiles }) => {
 				if (lifetime.signal.aborted) return;
 				desktop = desktopFiles(lifetime.signal);
-				workspaceFiles = tauriWorkspaceFiles(lifetime.signal);
 				if (isTauri()) pendingOpenArmed = true;
+				performance.mark?.('modutex:desktop-ready');
+				void refreshRecent().finally(() => performance.mark?.('modutex:recent-ready'));
+			}).catch(() => {
+				if (!lifetime.signal.aborted) errorState = ['無法載入桌面檔案功能，請重新開啟程式。', 'Desktop file access could not be loaded. Please reopen the application.'];
+			}).finally(() => { if (!lifetime.signal.aborted) desktopLoading = false; });
+
+			void import('./features/files/workspace-files.ts').then(({ tauriWorkspaceFiles }) => {
+				if (lifetime.signal.aborted) return;
+				workspaceFiles = tauriWorkspaceFiles(lifetime.signal);
 				if (workspace && workspaceFiles) {
 					const owner = workspace;
 					const generation = workspaceGeneration;
 					workspaceFilesAvailability = 'checking';
 					void refreshWorkspaceEntries(owner, generation);
 				}
-				void refreshRecent();
-			}).catch(() => {
-				if (!lifetime.signal.aborted) errorState = ['無法載入桌面檔案功能，請重新開啟程式。', 'Desktop file access could not be loaded. Please reopen the application.'];
-			}).finally(() => { if (!lifetime.signal.aborted) desktopLoading = false; });
+			}).catch(() => { /* workspace file mutations remain unavailable until supported */ });
 		}
 		let unsubscribe = () => {};
 		if (isTauri()) {
@@ -1088,14 +1100,17 @@ import type { SourceDocument, SourcePatch, SourceProjection, SourceSpan } from '
 		await runSaveSourceAs(runtimeHost);
 	}
 	async function newDocument(template: TemplateId) {
+		warmWorkbenchModules();
 		const { runNewDocument } = (workbenchRuntime ?? await loadWorkbenchRuntime());
 		await runNewDocument(runtimeHost, template);
 	}
 	async function openFromHome(kind: 'file' | 'folder') {
+		warmWorkbenchModules();
 		await chooseSource(kind);
 		if (!lifetime.signal.aborted && (workspace || source)) window.location.hash = '#/workbench';
 	}
 	async function openRecent(id: string) {
+		warmWorkbenchModules();
 		await chooseSource('file', id);
 		if (!lifetime.signal.aborted && (workspace || source)) window.location.hash = '#/workbench';
 	}

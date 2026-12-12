@@ -7,6 +7,7 @@ use crate::{
     state::sessions::SessionRegistry,
     state::settings::SettingsStore,
     state::workspace_leases::WorkspaceLeaseCoordinator,
+    test_support::TempTestDir,
 };
 use std::{
     fs,
@@ -102,6 +103,54 @@ LaTeX Warning: No \\author given.\n";
 }
 
 #[test]
+fn log_tail_preserves_complete_scalars_and_truncation_status() {
+    let marker = "[earlier compile log output truncated]\n";
+    for seed in ["a", "𠀀", "a雪𠀀\r\n", "e\u{301}"] {
+        let text = seed.repeat(48);
+        let scalars: Vec<_> = text.chars().collect();
+        for maximum in 0..=scalars.len() + 1 {
+            let (actual, truncated) = truncate_log_tail(&text, maximum);
+            assert_eq!(truncated, scalars.len() > maximum);
+            if truncated {
+                let keep = maximum.saturating_sub(marker.len());
+                let suffix: String = scalars[scalars.len() - keep..].iter().collect();
+                assert_eq!(actual, format!("{marker}{suffix}"));
+            } else {
+                assert_eq!(actual, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn initialization_noise_preserves_actionable_diagnostics() {
+    let entry = RelativePath::parse("chapters/main.tex").unwrap();
+    let snapshot = CompileSourceSnapshot {
+        entries: vec![],
+        files: vec![],
+    };
+    for warning in [
+        "LaTeX Warning: No \\author given.",
+        "Missing character: There is no 我 (U+6211) in font cmr10!",
+    ] {
+        let expected = parse_diagnostics(warning, &snapshot, &entry);
+        assert_eq!(expected.len(), 1);
+        for line in [1, 234, 65535] {
+            for eol in ["\n", "\r\n"] {
+                let info = format!("LaTeX Font Info: Overwriting math alphabet{eol}(Font) using fallback on input line {line}.");
+                for log in [
+                    format!("{info}{eol}{warning}"),
+                    format!("{warning}{eol}{info}"),
+                ] {
+                    let actual = parse_diagnostics(&log, &snapshot, &entry);
+                    assert_eq!(actual, expected, "{log}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn missing_glyphs_and_real_errors_remain_problems() {
     let entry = RelativePath::parse("main.tex").unwrap();
     let snapshot = CompileSourceSnapshot {
@@ -119,47 +168,31 @@ fn missing_glyphs_and_real_errors_remain_problems() {
 #[test]
 fn default_pdf_is_saved_beside_root_and_nested_tex_and_failed_build_retains_it() {
     let _guard = TEST_LOCK.lock().unwrap();
-    for entry in ["main.tex", "sections/child.tex"] {
-        let dir = TestDirectory::new();
-        let filesystem = new_filesystem(dir.path());
-        let mut fixture = add_workspace(
-            &filesystem,
-            dir.path(),
-            "default-pdf-owner",
-            "saved source\n",
-        );
-        fixture.entry = RelativePath::parse(entry).unwrap();
-        fixture.revision = filesystem
-            .read_file(
-                &fixture.owner,
-                &FileRef {
-                    workspace_id: fixture.workspace_id.clone(),
-                    path: fixture.entry.clone(),
-                },
-            )
-            .unwrap()
-            .revision;
-        let output = fixture.root.join(entry.replace(".tex", ".pdf"));
+    for (directory, filename) in ["", "sections/", "notes.tex/deep/"]
+        .into_iter()
+        .flat_map(|dir| {
+            ["main.tex", "文稿.v2.TeX"]
+                .into_iter()
+                .map(move |name| (dir, name))
+        })
+    {
+        let entry = format!("{directory}{filename}");
+        let (dir, filesystem, mut fixture) = setup_compile_fixture("default-pdf-owner", "saved source\n");
+        let input = fixture.root.join(&entry);
+        fs::create_dir_all(input.parent().unwrap()).unwrap();
+        fs::write(&input, "saved source\n").unwrap();
+        fixture.entry = RelativePath::parse(&entry).unwrap();
+        fixture.refresh_revision(&filesystem);
+        let output = input.with_extension("pdf");
         let mut run = 0;
         let executor = Arc::new(MockProcessExecutor::new(move |invocation, _| {
             run += 1;
             let mut pdf = valid_pdf_bytes();
             pdf.extend_from_slice(format!("\n% generation {run}\n").as_bytes());
-            fs::write(&invocation.output_pdf, pdf).unwrap();
-            fs::write(&invocation.engine_log, "compile transcript\n").unwrap();
-            Ok(ProcessOutput {
-                pid: 1234,
-                exit_code: if run == 3 { 1 } else { 0 },
-                logs: ProcessLogs::default(),
-                active_processes_after_exit: 0,
-            })
+            write_mock_outputs(invocation, &pdf, "compile transcript\n", false);
+            Ok(ok_output(1234, if run == 3 { 1 } else { 0 }, 0))
         }));
-        let service = CompileService::with_executor_for_test(
-            filesystem,
-            create_test_config(dir.path()),
-            executor,
-        )
-        .unwrap();
+        let service = new_test_service(filesystem, dir.path(), executor);
         let mut prior = Vec::new();
         for version in 1..=3 {
             let identity = service
@@ -170,12 +203,12 @@ fn default_pdf_is_saved_beside_root_and_nested_tex_and_failed_build_retains_it()
                 .unwrap()
                 .unwrap();
             if version < 3 {
-                assert!(
-                    matches!(result, CompileResult::Success { .. }),
-                    "{result:?}"
-                );
+                let CompileResult::Success { pdf, .. } = result else {
+                    panic!("{result:?}")
+                };
                 let saved =
                     fs::read(&output).expect("PDF exported beside TeX without configuration");
+                assert_eq!(saved, pdf);
                 assert_ne!(saved, prior, "a later successful build replaces its output");
                 prior = saved;
             } else {
@@ -184,7 +217,7 @@ fn default_pdf_is_saved_beside_root_and_nested_tex_and_failed_build_retains_it()
             }
         }
         assert!(!fixture.root.join("build").exists());
-        assert!(!fixture.root.join(entry.replace(".tex", ".log")).exists());
+        assert!(!input.with_extension("log").exists());
     }
 }
 
@@ -192,31 +225,13 @@ fn default_pdf_is_saved_beside_root_and_nested_tex_and_failed_build_retains_it()
 fn configured_pdf_and_output_directory_override_the_sibling_default() {
     let _guard = TEST_LOCK.lock().unwrap();
     for explicit_pdf in [false, true] {
-        let dir = TestDirectory::new();
-        let filesystem = new_filesystem(dir.path());
-        let fixture = add_workspace(
-            &filesystem,
-            dir.path(),
-            "custom-pdf-owner",
-            "saved source\n",
-        );
+        let (dir, filesystem, fixture) = setup_compile_fixture("custom-pdf-owner", "saved source\n");
         fs::create_dir(fixture.root.join("build")).unwrap();
         let executor = Arc::new(MockProcessExecutor::new(|invocation, _| {
-            fs::write(&invocation.output_pdf, valid_pdf_bytes()).unwrap();
-            fs::write(&invocation.engine_log, "clean compile transcript\n").unwrap();
-            Ok(ProcessOutput {
-                pid: 1234,
-                exit_code: 0,
-                logs: ProcessLogs::default(),
-                active_processes_after_exit: 0,
-            })
+            write_mock_outputs(invocation, &valid_pdf_bytes(), "clean compile transcript\n", false);
+            Ok(ok_output(1234, 0, 0))
         }));
-        let service = CompileService::with_executor_for_test(
-            filesystem,
-            create_test_config(dir.path()),
-            executor,
-        )
-        .unwrap();
+        let service = new_test_service(filesystem, dir.path(), executor);
         let request = fixture.request(1);
         let mut config = CompileWorkspaceConfig::default_for_request(&request);
         config.output_dir = Some(RelativePath::parse("build").unwrap());
@@ -252,30 +267,121 @@ fn configured_pdf_and_output_directory_override_the_sibling_default() {
     }
 }
 
-struct TestDirectory(PathBuf);
-impl TestDirectory {
-    fn new() -> Self {
-        let path = env::temp_dir().join(format!(
-            "modutex-g3-compile-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        fs::create_dir(&path).expect("create isolated compile test directory");
-        Self(path)
-    }
-    fn path(&self) -> &Path {
-        &self.0
+fn test_dir() -> TempTestDir {
+    TempTestDir::new("modutex-g3-compile")
+}
+
+fn setup_compile_fixture(
+    owner_label: &str,
+    source: &str,
+) -> (TempTestDir, Arc<FilesystemService>, WorkspaceFixture) {
+    let dir = test_dir();
+    let filesystem = new_filesystem(dir.path());
+    let fixture = add_workspace(&filesystem, dir.path(), owner_label, source);
+    (dir, filesystem, fixture)
+}
+
+fn new_test_service(
+    filesystem: Arc<FilesystemService>,
+    base: &Path,
+    executor: Arc<MockProcessExecutor>,
+) -> CompileService {
+    CompileService::with_executor_for_test(filesystem, create_test_config(base), executor)
+        .expect("service")
+}
+
+fn ok_output(pid: u32, exit_code: u32, active_processes_after_exit: u32) -> ProcessOutput {
+    ProcessOutput {
+        pid,
+        exit_code,
+        logs: ProcessLogs::default(),
+        active_processes_after_exit,
     }
 }
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+
+fn write_mock_outputs(invocation: &ProcessInvocation, pdf: &[u8], log: &str, with_synctex: bool) {
+    if let Some(parent) = invocation.output_pdf.parent() {
+        fs::create_dir_all(parent).unwrap();
     }
+    fs::write(&invocation.output_pdf, pdf).unwrap();
+    fs::write(&invocation.engine_log, log).unwrap();
+    if with_synctex {
+        write_valid_synctex(invocation);
+    }
+}
+
+fn register_test_run(
+    service: &CompileService,
+    filesystem: &Arc<FilesystemService>,
+    fixture: &WorkspaceFixture,
+    run_id_str: &str,
+    initial_phase: u8,
+) -> (Arc<RunControl>, CompileIdentity, RunScope) {
+    let request = fixture.request(1);
+    let config = CompileWorkspaceConfig::default_for_request(&request);
+    let profile = service
+        .inner
+        .resolve_profile(request.engine, &config, false)
+        .expect("profile");
+    let (cancellation, cancellation_token) = cancellation_pair();
+    let run_id = RunId::parse(run_id_str).expect("run id");
+    let identity = CompileIdentity {
+        run_id: run_id.clone(),
+        workspace_id: request.workspace_id.clone(),
+        entry_path: request.entry_path.clone(),
+        document_id: request.document_id.clone(),
+        document_version: request.document_version,
+        saved_revision: request.saved_revision.clone(),
+    };
+    let scope = RunScope {
+        owner: fixture.owner.clone(),
+        workspace_id: request.workspace_id.clone(),
+        entry_path: request.entry_path.clone(),
+        document_id: request.document_id.clone(),
+    };
+    let cancel_handle = cancellation.clone();
+    let canceller: crate::services::filesystem::SubSystemCanceller = Box::new(move || {
+        cancel_handle.cancel();
+        Ok(())
+    });
+    let ticket = filesystem
+        .prepare_compile(&fixture.owner, run_id.clone(), &request, canceller)
+        .expect("prepare compile ticket");
+    let drain_handle = ticket.drain_handle().expect("drain handle");
+    let control = Arc::new(RunControl {
+        owner: fixture.owner.clone(),
+        identity: identity.clone(),
+        request,
+        scope: scope.clone(),
+        profile,
+        overlay: CompileOverlay::default(),
+        workspace_config: config,
+        cancellation,
+        cancellation_token,
+        cancel_reason: AtomicU8::new(CANCEL_NONE),
+        publish_allowed: AtomicBool::new(true),
+        admitted: AtomicBool::new(true),
+        phase: AtomicU8::new(initial_phase),
+        engine_state: AtomicU8::new(ENGINE_NEVER_STARTED),
+        preparation_result: Mutex::new(None),
+        ticket: Mutex::new(Some(ticket)),
+        drain_handle: Mutex::new(Some(drain_handle)),
+        run_directory: Mutex::new(None),
+        pending_process_error: Mutex::new(None),
+        result: Mutex::new(None),
+        synctex_result: Mutex::new(None),
+        workspace_root_for_redaction: Mutex::new(None),
+    });
+    let mut state = service.inner.lock_state();
+    state.runs.insert(run_id.clone(), Arc::clone(&control));
+    state.latest.insert(scope.clone(), run_id);
+    drop(state);
+    (control, identity, scope)
 }
 
 #[test]
 fn managed_fontconfig_uses_private_configuration_and_preserves_existing_files() {
-    let directory = TestDirectory::new();
+    let directory = test_dir();
     let cache = directory.path().join("cache & fonts");
     let environment =
         build_process_environment(&[], &[], None, directory.path(), Some(&cache)).unwrap();
@@ -321,6 +427,18 @@ impl WorkspaceFixture {
             saved_revision: self.revision.clone(),
             engine: Engine::System,
         }
+    }
+    fn refresh_revision(&mut self, filesystem: &Arc<FilesystemService>) {
+        self.revision = filesystem
+            .read_file(
+                &self.owner,
+                &FileRef {
+                    workspace_id: self.workspace_id.clone(),
+                    path: self.entry.clone(),
+                },
+            )
+            .unwrap()
+            .revision;
     }
 }
 fn new_filesystem(base: &Path) -> Arc<FilesystemService> {
@@ -380,6 +498,7 @@ type MockProcessRun =
 
 struct MockProcessExecutor {
     run_fn: Mutex<Box<MockProcessRun>>,
+    cacheable: bool,
 }
 impl MockProcessExecutor {
     fn new<F>(f: F) -> Self
@@ -390,6 +509,18 @@ impl MockProcessExecutor {
     {
         Self {
             run_fn: Mutex::new(Box::new(f)),
+            cacheable: false,
+        }
+    }
+    fn cacheable<F>(f: F) -> Self
+    where
+        F: FnMut(&ProcessInvocation, &CancellationToken) -> Result<ProcessOutput, ProcessError>
+            + Send
+            + 'static,
+    {
+        Self {
+            run_fn: Mutex::new(Box::new(f)),
+            cacheable: true,
         }
     }
     fn successful(pdf: Vec<u8>, log: &str) -> Arc<Self> {
@@ -421,6 +552,10 @@ impl ProcessExecutor for MockProcessExecutor {
         cancellation: &CancellationToken,
     ) -> Result<ProcessOutput, ProcessError> {
         lock_recover(&self.run_fn)(invocation, cancellation)
+    }
+
+    fn supports_artifact_cache(&self) -> bool {
+        self.cacheable
     }
 }
 fn valid_pdf_bytes() -> Vec<u8> {
@@ -502,89 +637,20 @@ fn create_test_config(base: &Path) -> TrustedCompileConfig {
 }
 
 fn assert_unproven_process_output(owner_label: &str, pid: u32, active_processes_after_exit: u32) {
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(&filesystem, dir.path(), owner_label, "saved entry source\n");
-    let request = fixture.request(1);
-    let config = CompileWorkspaceConfig::default_for_request(&request);
+    let (dir, filesystem, fixture) = setup_compile_fixture(owner_label, "saved entry source\n");
     let cleanup_proven = Arc::new(AtomicBool::new(false));
     let executor = Arc::new(MockProcessExecutor::new(move |invocation, _| {
-        if let Some(parent) = invocation.output_pdf.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&invocation.output_pdf, valid_pdf_bytes()).unwrap();
-        fs::write(&invocation.engine_log, "invalid process output test\n").unwrap();
-        Ok(ProcessOutput {
-            pid,
-            exit_code: 0,
-            logs: ProcessLogs::default(),
-            active_processes_after_exit,
-        })
+        write_mock_outputs(invocation, &valid_pdf_bytes(), "invalid process output test\n", false);
+        Ok(ok_output(pid, 0, active_processes_after_exit))
     }));
-    let service = CompileService::with_executor_for_test(
-        Arc::clone(&filesystem),
-        create_test_config(dir.path()),
-        executor,
-    )
-    .expect("service");
-    let profile = service
-        .inner
-        .resolve_profile(request.engine, &config, false)
-        .expect("profile");
-    let (cancellation, cancellation_token) = cancellation_pair();
-    let run_id = RunId::parse(&format!("run-{owner_label}")).expect("run id");
-    let identity = CompileIdentity {
-        run_id: run_id.clone(),
-        workspace_id: request.workspace_id.clone(),
-        entry_path: request.entry_path.clone(),
-        document_id: request.document_id.clone(),
-        document_version: request.document_version,
-        saved_revision: request.saved_revision.clone(),
-    };
-    let scope = RunScope {
-        owner: fixture.owner.clone(),
-        workspace_id: request.workspace_id.clone(),
-        entry_path: request.entry_path.clone(),
-        document_id: request.document_id.clone(),
-    };
-    let cancel_handle = cancellation.clone();
-    let canceller: crate::services::filesystem::SubSystemCanceller = Box::new(move || {
-        cancel_handle.cancel();
-        Ok(())
-    });
-    let ticket = filesystem
-        .prepare_compile(&fixture.owner, run_id.clone(), &request, canceller)
-        .expect("prepare compile ticket");
-    let drain_handle = ticket.drain_handle().expect("drain handle");
-    let control = Arc::new(RunControl {
-        owner: fixture.owner.clone(),
-        identity: identity.clone(),
-        request,
-        scope: scope.clone(),
-        profile,
-        overlay: CompileOverlay::default(),
-        workspace_config: config,
-        cancellation,
-        cancellation_token,
-        cancel_reason: AtomicU8::new(CANCEL_NONE),
-        publish_allowed: AtomicBool::new(true),
-        admitted: AtomicBool::new(true),
-        phase: AtomicU8::new(PHASE_PREPARING),
-        engine_state: AtomicU8::new(ENGINE_NEVER_STARTED),
-        preparation_result: Mutex::new(None),
-        ticket: Mutex::new(Some(ticket)),
-        drain_handle: Mutex::new(Some(drain_handle)),
-        run_directory: Mutex::new(None),
-        pending_process_error: Mutex::new(None),
-        result: Mutex::new(None),
-        synctex_result: Mutex::new(None),
-        workspace_root_for_redaction: Mutex::new(None),
-    });
-    {
-        let mut state = service.inner.lock_state();
-        state.runs.insert(run_id.clone(), Arc::clone(&control));
-        state.latest.insert(scope.clone(), run_id);
-    }
+    let service = new_test_service(Arc::clone(&filesystem), dir.path(), executor);
+    let (control, identity, scope) = register_test_run(
+        &service,
+        &filesystem,
+        &fixture,
+        &format!("run-{owner_label}"),
+        PHASE_PREPARING,
+    );
 
     assert!(!service.inner.execute(&control));
     assert_eq!(control.phase.load(Ordering::Acquire), PHASE_UNPROVEN);
@@ -664,34 +730,12 @@ fn invalid_process_output_retains_the_run_directory_and_workspace_lease() {
 #[test]
 fn test_successful_system_compile_and_separate_synctex_delivery() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(
-        &filesystem,
-        dir.path(),
-        "success-owner",
-        "saved entry source\n",
-    );
+    let (dir, filesystem, fixture) = setup_compile_fixture("success-owner", "saved entry source\n");
     let executor = Arc::new(MockProcessExecutor::new(|invocation, _| {
-        if let Some(parent) = invocation.output_pdf.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&invocation.output_pdf, valid_pdf_bytes()).unwrap();
-        fs::write(&invocation.engine_log, "clean compile transcript\n").unwrap();
-        write_valid_synctex(invocation);
-        Ok(ProcessOutput {
-            pid: 1234,
-            exit_code: 0,
-            logs: ProcessLogs::default(),
-            active_processes_after_exit: 0,
-        })
+        write_mock_outputs(invocation, &valid_pdf_bytes(), "clean compile transcript\n", true);
+        Ok(ok_output(1234, 0, 0))
     }));
-    let service = CompileService::with_executor_for_test(
-        filesystem,
-        create_test_config(dir.path()),
-        executor,
-    )
-    .expect("service");
+    let service = new_test_service(filesystem, dir.path(), executor);
     let identity = service
         .start(&fixture.owner, fixture.request(1))
         .expect("start");
@@ -722,20 +766,12 @@ fn test_successful_system_compile_and_separate_synctex_delivery() {
 #[test]
 fn test_wait_result_rejects_retrieval_after_consumption() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(
-        &filesystem,
-        dir.path(),
-        "one-shot-owner",
-        "saved entry source\n",
-    );
-    let service = CompileService::with_executor_for_test(
+    let (dir, filesystem, fixture) = setup_compile_fixture("one-shot-owner", "saved entry source\n");
+    let service = new_test_service(
         filesystem,
-        create_test_config(dir.path()),
+        dir.path(),
         MockProcessExecutor::successful(valid_pdf_bytes(), "one-shot compile\n"),
-    )
-    .expect("service");
+    );
     let identity = service
         .start(&fixture.owner, fixture.request(1))
         .expect("start");
@@ -757,14 +793,7 @@ fn test_wait_result_rejects_retrieval_after_consumption() {
 #[test]
 fn test_unsaved_overlay_is_staged_without_writing_workspace_bytes() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(
-        &filesystem,
-        dir.path(),
-        "overlay-owner",
-        "saved entry source\n",
-    );
+    let (dir, filesystem, fixture) = setup_compile_fixture("overlay-owner", "saved entry source\n");
     let entry_bytes = b"unsaved entry source\n".to_vec();
     let child_bytes = b"unsaved child source\n".to_vec();
     let expected_entry = entry_bytes.clone();
@@ -775,34 +804,13 @@ fn test_unsaved_overlay_is_staged_without_writing_workspace_bytes() {
             expected_entry
         );
         assert_eq!(
-            fs::read(
-                invocation
-                    .working_directory
-                    .join("sections")
-                    .join("child.tex")
-            )
-            .unwrap(),
+            fs::read(invocation.working_directory.join("sections").join("child.tex")).unwrap(),
             expected_child
         );
-        if let Some(parent) = invocation.output_pdf.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&invocation.output_pdf, valid_pdf_bytes()).unwrap();
-        fs::write(&invocation.engine_log, "overlay compile ok\n").unwrap();
-        write_valid_synctex(invocation);
-        Ok(ProcessOutput {
-            pid: 1235,
-            exit_code: 0,
-            logs: ProcessLogs::default(),
-            active_processes_after_exit: 0,
-        })
+        write_mock_outputs(invocation, &valid_pdf_bytes(), "overlay compile ok\n", true);
+        Ok(ok_output(1235, 0, 0))
     }));
-    let service = CompileService::with_executor_for_test(
-        Arc::clone(&filesystem),
-        create_test_config(dir.path()),
-        executor,
-    )
-    .expect("service");
+    let service = new_test_service(Arc::clone(&filesystem), dir.path(), executor);
     let request = fixture.request(2);
     let overlay = CompileOverlay {
         entry: Some(CompileOverlayEntry {
@@ -837,36 +845,14 @@ fn test_unsaved_overlay_is_staged_without_writing_workspace_bytes() {
 #[test]
 fn test_changed_dependency_suppresses_success_and_synctex() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(
-        &filesystem,
-        dir.path(),
-        "stale-input-owner",
-        "saved entry source\n",
-    );
+    let (dir, filesystem, fixture) = setup_compile_fixture("stale-input-owner", "saved entry source\n");
     let changed = fixture.root.join("sections").join("child.tex");
     let executor = Arc::new(MockProcessExecutor::new(move |invocation, _| {
-        if let Some(parent) = invocation.output_pdf.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&invocation.output_pdf, valid_pdf_bytes()).unwrap();
-        fs::write(&invocation.engine_log, "compile completed\n").unwrap();
-        write_valid_synctex(invocation);
+        write_mock_outputs(invocation, &valid_pdf_bytes(), "compile completed\n", true);
         fs::write(&changed, b"changed outside captured snapshot\n").unwrap();
-        Ok(ProcessOutput {
-            pid: 1236,
-            exit_code: 0,
-            logs: ProcessLogs::default(),
-            active_processes_after_exit: 0,
-        })
+        Ok(ok_output(1236, 0, 0))
     }));
-    let service = CompileService::with_executor_for_test(
-        filesystem,
-        create_test_config(dir.path()),
-        executor,
-    )
-    .expect("service");
+    let service = new_test_service(filesystem, dir.path(), executor);
     let identity = service
         .start(&fixture.owner, fixture.request(1))
         .expect("start");
@@ -881,15 +867,12 @@ fn test_changed_dependency_suppresses_success_and_synctex() {
 #[test]
 fn test_invalid_tex_entry_is_rejected() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(&filesystem, dir.path(), "invalid-owner", "entry\n");
-    let service = CompileService::with_executor_for_test(
+    let (dir, filesystem, fixture) = setup_compile_fixture("invalid-owner", "entry\n");
+    let service = new_test_service(
         filesystem,
-        create_test_config(dir.path()),
+        dir.path(),
         MockProcessExecutor::successful(valid_pdf_bytes(), "ok\n"),
-    )
-    .expect("service");
+    );
     let mut request = fixture.request(1);
     request.entry_path = RelativePath::parse("file.pdf").unwrap();
     assert_eq!(
@@ -901,9 +884,7 @@ fn test_invalid_tex_entry_is_rejected() {
 #[test]
 fn test_cancelled_service_does_not_publish_success() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(&filesystem, dir.path(), "cancel-owner", "saved source\n");
+    let (dir, filesystem, fixture) = setup_compile_fixture("cancel-owner", "saved source\n");
     let pair = Arc::new((Mutex::new(false), Condvar::new()));
     let entered = Arc::clone(&pair);
     let executor = Arc::new(MockProcessExecutor::new(move |_, cancellation| {
@@ -926,12 +907,7 @@ fn test_cancelled_service_does_not_publish_success() {
             pending_cleanup: None,
         })
     }));
-    let service = CompileService::with_executor_for_test(
-        filesystem,
-        create_test_config(dir.path()),
-        executor,
-    )
-    .expect("service");
+    let service = new_test_service(filesystem, dir.path(), executor);
     let identity = service
         .start(&fixture.owner, fixture.request(1))
         .expect("start");
@@ -976,80 +952,19 @@ fn test_document_overlay_requires_matching_identity_and_version() {
 #[test]
 fn test_recover_after_panic_with_never_started_engine_drains_lease() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let dir = TestDirectory::new();
-    let filesystem = new_filesystem(dir.path());
-    let fixture = add_workspace(
-        &filesystem,
-        dir.path(),
-        "panic-recovery-owner",
-        "saved source\n",
-    );
-    let service = CompileService::with_executor_for_test(
+    let (dir, filesystem, fixture) = setup_compile_fixture("panic-recovery-owner", "saved source\n");
+    let service = new_test_service(
         Arc::clone(&filesystem),
-        create_test_config(dir.path()),
+        dir.path(),
         MockProcessExecutor::successful(valid_pdf_bytes(), "ok\n"),
-    )
-    .expect("service");
-    let request = fixture.request(1);
-    let config = CompileWorkspaceConfig::default_for_request(&request);
-    let profile = service
-        .inner
-        .resolve_profile(request.engine, &config, false)
-        .expect("profile");
-    let (cancellation, cancellation_token) = cancellation_pair();
-    let run_id = RunId::parse("mtx-panic-recovery-1").expect("run_id");
-    let identity = CompileIdentity {
-        run_id: run_id.clone(),
-        workspace_id: request.workspace_id.clone(),
-        entry_path: request.entry_path.clone(),
-        document_id: request.document_id.clone(),
-        document_version: request.document_version,
-        saved_revision: request.saved_revision.clone(),
-    };
-    let scope = RunScope {
-        owner: fixture.owner.clone(),
-        workspace_id: request.workspace_id.clone(),
-        entry_path: request.entry_path.clone(),
-        document_id: request.document_id.clone(),
-    };
-    let cancel_handle = cancellation.clone();
-    let canceller: crate::services::filesystem::SubSystemCanceller = Box::new(move || {
-        cancel_handle.cancel();
-        Ok(())
-    });
-    let ticket = filesystem
-        .prepare_compile(&fixture.owner, run_id.clone(), &request, canceller)
-        .expect("prepare ticket");
-    let drain_handle = ticket.drain_handle().expect("drain handle");
-    let control = Arc::new(RunControl {
-        owner: fixture.owner.clone(),
-        identity: identity.clone(),
-        request,
-        scope: scope.clone(),
-        profile,
-        overlay: CompileOverlay::default(),
-        workspace_config: config,
-        cancellation,
-        cancellation_token,
-        cancel_reason: AtomicU8::new(CANCEL_NONE),
-        publish_allowed: AtomicBool::new(true),
-        admitted: AtomicBool::new(true),
-        phase: AtomicU8::new(PHASE_RUNNING),
-        engine_state: AtomicU8::new(ENGINE_NEVER_STARTED),
-        preparation_result: Mutex::new(None),
-        ticket: Mutex::new(Some(ticket)),
-        drain_handle: Mutex::new(Some(drain_handle)),
-        run_directory: Mutex::new(None),
-        pending_process_error: Mutex::new(None),
-        result: Mutex::new(None),
-        synctex_result: Mutex::new(None),
-        workspace_root_for_redaction: Mutex::new(None),
-    });
-    {
-        let mut state = service.inner.lock_state();
-        state.runs.insert(run_id.clone(), Arc::clone(&control));
-        state.latest.insert(scope, run_id);
-    }
+    );
+    let (control, identity, _) = register_test_run(
+        &service,
+        &filesystem,
+        &fixture,
+        "mtx-panic-recovery-1",
+        PHASE_RUNNING,
+    );
     assert!(filesystem.has_undrained_cleanup(&fixture.workspace_id));
     let terminal = service.inner.recover_after_panic(&control);
     assert!(terminal);
@@ -1103,14 +1018,7 @@ mod native_tests {
     #[test]
     fn native_process_tree_compile_releases_task_and_staging() {
         let _guard = NATIVE_TEST_LOCK.lock().unwrap();
-        let dir = TestDirectory::new();
-        let filesystem = new_filesystem(dir.path());
-        let fixture = add_workspace(
-            &filesystem,
-            dir.path(),
-            "native-runner-owner",
-            "saved entry source\n",
-        );
+        let (dir, filesystem, fixture) = setup_compile_fixture("native-runner-owner", "saved entry source\n");
         let executable = env::current_exe().expect("native test executable");
         let profile = SystemProfile::new(
             SystemTool::TrustedCustom,
@@ -1162,14 +1070,10 @@ mod native_tests {
     #[test]
     fn vendor_tectonic_compiles_and_reuses_test_owned_warm_cache() {
         let _guard = NATIVE_TEST_LOCK.lock().unwrap();
-        let dir = TestDirectory::new();
-        let filesystem = new_filesystem(dir.path());
-        let fixture = add_workspace(
-                &filesystem,
-                dir.path(),
-                "vendor-tectonic-owner",
-                "\\documentclass{article}\n\\begin{document}\nG3 native integration.\n\\end{document}\n",
-            );
+        let (dir, filesystem, fixture) = setup_compile_fixture(
+            "vendor-tectonic-owner",
+            "\\documentclass{article}\n\\begin{document}\nG3 native integration.\n\\end{document}\n",
+        );
         let executable = fixed_vendor_tectonic();
         assert!(
             executable.is_file(),
@@ -1247,7 +1151,7 @@ mod native_tests {
 
 #[test]
 fn custom_executable_resolution_accepts_bare_names_and_quoted_absolute_paths() {
-    let dir = TestDirectory::new();
+    let dir = test_dir();
     let bin = dir.path().join("owned custom tools");
     fs::create_dir_all(&bin).expect("create owned executable directory");
     let test_executable = env::current_exe().expect("test executable");
@@ -1284,7 +1188,7 @@ fn custom_executable_resolution_accepts_bare_names_and_quoted_absolute_paths() {
 
 #[test]
 fn custom_executable_resolution_rejects_relative_paths_and_scripts() {
-    let dir = TestDirectory::new();
+    let dir = test_dir();
     let bin = dir.path().join("owned executables");
     fs::create_dir_all(&bin).expect("create owned executable directory");
     let script = bin.join("compile.cmd");
@@ -1322,4 +1226,138 @@ fn custom_executable_resolution_rejects_relative_paths_and_scripts() {
             "custom executable is missing or unsafe"
         ))
     ));
+}
+
+#[test]
+fn compile_cache_reuses_identical_inputs_and_invalidates_on_any_dependency_change() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (dir, filesystem, mut fixture) = setup_compile_fixture(
+        "compile-cache-owner",
+        "\\documentclass{article}\n\\begin{document}\nHello cache.\n\\end{document}\n",
+    );
+    fs::create_dir_all(fixture.root.join("assets")).unwrap();
+    fs::write(fixture.root.join("assets/logo.png"), b"\x89PNG\r\n\x1a\nAAA").unwrap();
+    fs::write(fixture.root.join("assets/custom.ttf"), b"OTTOFONT1").unwrap();
+    fs::write(fixture.root.join("refs.bib"), b"@article{k,title={A}}\n").unwrap();
+
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let invocations_ref = Arc::clone(&invocations);
+    let executor = Arc::new(MockProcessExecutor::cacheable(move |invocation, _| {
+        let count = invocations_ref.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut pdf = valid_pdf_bytes();
+        pdf.extend_from_slice(format!("\n% cached-run-{count}\n").as_bytes());
+        write_mock_outputs(invocation, &pdf, &format!("run {count} ok\n"), true);
+        Ok(ok_output(4321, 0, 0))
+    }));
+    let service = new_test_service(Arc::clone(&filesystem), dir.path(), executor);
+
+    let id1 = service.start(&fixture.owner, fixture.request(1)).unwrap();
+    let d1 = service
+        .wait_result_with_artifacts(&fixture.owner, &id1, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let CompileResult::Success { pdf: pdf1, .. } = d1.result else {
+        panic!("expected first compile success");
+    };
+    assert!(d1.synctex.is_some());
+    assert_eq!(invocations.load(Ordering::Acquire), 1);
+    let t1 = service.last_timings().unwrap();
+    assert!(!t1.cache_hit);
+
+    let id2 = service.start(&fixture.owner, fixture.request(2)).unwrap();
+    let d2 = service
+        .wait_result_with_artifacts(&fixture.owner, &id2, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let CompileResult::Success { pdf: pdf2, .. } = d2.result else {
+        panic!("expected cached compile success");
+    };
+    assert_eq!(pdf2, pdf1);
+    assert_eq!(d2.synctex, d1.synctex);
+    assert_eq!(invocations.load(Ordering::Acquire), 1);
+    let t2 = service.last_timings().unwrap();
+    assert!(t2.cache_hit);
+    assert_eq!(t2.stage_us, 0);
+    assert_eq!(t2.engine_us, 0);
+    assert_eq!(t2.artifacts_us, 0);
+
+    let mut expected_runs = 1usize;
+    let mutations: [(&str, Box<dyn Fn()>); 4] = [
+        (
+            "image",
+            Box::new({
+                let root = fixture.root.clone();
+                move || fs::write(root.join("assets/logo.png"), b"\x89PNG\r\n\x1a\nBBB").unwrap()
+            }),
+        ),
+        (
+            "font",
+            Box::new({
+                let root = fixture.root.clone();
+                move || fs::write(root.join("assets/custom.ttf"), b"OTTOFONT2").unwrap()
+            }),
+        ),
+        (
+            "bibliography",
+            Box::new({
+                let root = fixture.root.clone();
+                move || fs::write(root.join("refs.bib"), b"@article{k,title={B}}\n").unwrap()
+            }),
+        ),
+        (
+            "directory",
+            Box::new({
+                let root = fixture.root.clone();
+                move || fs::create_dir_all(root.join("empty-dir")).unwrap()
+            }),
+        ),
+    ];
+    for (index, (label, mutate)) in mutations.into_iter().enumerate() {
+        mutate();
+        expected_runs += 1;
+        let id = service
+            .start(&fixture.owner, fixture.request(10 + index as u64))
+            .unwrap();
+        let delivery = service
+            .wait_result_with_artifacts(&fixture.owner, &id, Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(delivery.result, CompileResult::Success { .. }),
+            "mutation {label} should succeed"
+        );
+        assert_eq!(
+            invocations.load(Ordering::Acquire),
+            expected_runs,
+            "mutation {label} must invalidate compile cache"
+        );
+        assert!(!service.last_timings().unwrap().cache_hit);
+    }
+
+    for (index, primitive) in ["\\time", "\\pdfcreationdate"].into_iter().enumerate() {
+        let source = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{primitive}\n\\end{{document}}\n"
+        );
+        fs::write(fixture.root.join("main.tex"), &source).unwrap();
+        fixture.refresh_revision(&filesystem);
+        for repeat in 0..2 {
+            expected_runs += 1;
+            let id = service
+                .start(
+                    &fixture.owner,
+                    fixture.request(30 + (index * 2 + repeat) as u64),
+                )
+                .unwrap();
+            let delivery = service
+                .wait_result_with_artifacts(&fixture.owner, &id, Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert!(matches!(delivery.result, CompileResult::Success { .. }));
+            assert_eq!(
+                invocations.load(Ordering::Acquire),
+                expected_runs,
+                "primitive {primitive} repeat {repeat} must not hit cache"
+            );
+        }
+    }
 }

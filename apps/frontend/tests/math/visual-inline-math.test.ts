@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
 import { EditorState as VisualState, TextSelection, NodeSelection } from 'prosemirror-state';
 import { SourceDocument, parseSource, type SourceSpan } from '../../src/features/document-core/core.ts';
 import { projectVisual, visualPatches, advanceVisual, escapeVisualText } from '../../src/features/visual-editor/schema.ts';
@@ -8,7 +7,7 @@ import { VisualEditor } from '../../src/features/visual-editor/view.ts';
 import { createSourceState, sourceState, sourcePatchTransaction, historyTransaction } from '../../src/features/source-editor/state.ts';
 import { equationAt, type EquationDraft } from '../../src/features/math/source.ts';
 import { equationEditTransaction } from '../../src/features/math/editor.ts';
-const { JSDOM } = createRequire(import.meta.url)('jsdom');
+import { createVisualDom } from '../helpers/visual-editor-harness.ts';
 const bytes = (text: string) => new TextEncoder().encode(text);
 function atoms(doc: ReturnType<typeof projectVisual>['document']) {
 	const result: { node: typeof doc; position: number }[] = [];
@@ -26,12 +25,8 @@ function textPosition(doc: ReturnType<typeof projectVisual>['document'], needle:
 }
 
 test('Backspace/Delete remove only anchored math and shared undo restores exact source bytes', () => {
-	const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', {pretendToBeVisual:true});
-	const previous = new Map<string, PropertyDescriptor | undefined>();
-	for (const key of ['window', 'document', 'navigator', 'MutationObserver', 'Node', 'HTMLElement', 'getComputedStyle']) {
-		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, {configurable:true, writable:true, value:key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key]});
-	}
+	const fixture = createVisualDom();
+	const { dom } = fixture;
 	try {
 		for (const [latex, key, selected] of [['$x$', 'Backspace', false], ['$x$', 'Delete', false], ['$x$', 'Backspace', true], ['\\[y\\]', 'Backspace', true], ['\\[y\\]', 'Delete', true]] as const) {
 			const original = SourceDocument.open(bytes('\ufeff\\begin{document}\r\nBefore ' + latex + ' after.\r\n\\end{document}\r\n'));
@@ -58,8 +53,7 @@ test('Backspace/Delete remove only anchored math and shared undo restores exact 
 			} finally { view.dispose(); }
 		}
 	} finally {
-		dom.window.close();
-		for (const [key, descriptor] of previous) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+		fixture.restore();
 	}
 });
 
@@ -152,16 +146,11 @@ test('ordinary deletion, mutation, formatting and cross-atom replacement cannot 
 });
 
 test('true inline DOM buttons track adjacent edits and dedicated equation edits use exact shared undo; no renderer simulation', { timeout: 5000 }, async () => {
-	const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', { pretendToBeVisual: true });
-	const saved = new Map<string, PropertyDescriptor | undefined>();
-	for (const key of ['window', 'document', 'navigator', 'MutationObserver', 'Node', 'HTMLElement', 'getComputedStyle']) {
-		saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key] });
-	}
+	const fixture = createVisualDom();
 	const original = SourceDocument.open(bytes('\uFEFFleft $x$ middle \\(y\\) right\r\n'));
 	let editor = createSourceState(original), readonly = false, rejected = 0;
 	const actions: { draft: EquationDraft; span: SourceSpan }[] = [];
-	const target = dom.window.document.getElementById('target');
+	const target = fixture.target;
 	const view = new VisualEditor(target, 'inline.tex', {
 		source: () => editor.field(sourceState).projection.document,
 		apply: (identity, patches) => { editor = sourcePatchTransaction(editor, identity, patches).state; return editor.field(sourceState).projection.document; },
@@ -181,22 +170,22 @@ test('true inline DOM buttons track adjacent edits and dedicated equation edits 
 		view.view.dispatch(view.view.state.tr.setSelection(TextSelection.create(view.view.state.doc, plain, plain + 4)));
 		assert.equal(original.read(view.formatSelection()!.from, view.formatSelection()!.to), 'left');
 		readonly = true; view.refresh(); assert.equal(view.formatSelection(), null); readonly = false; view.refresh();
-		const retired = target.querySelectorAll('.visual-math button')[1]!;
+		const retired = target.querySelectorAll('.visual-math button')[1] as HTMLButtonElement;
 		retired.click(); assert.equal(actions.length, 1);
 		assert.equal(original.read(actions[0]!.span.from, actions[0]!.span.to), '\\(y\\)');
 		view.view.dispatch(view.view.state.tr.insertText('雪', textPosition(view.view.state.doc, 'left')));
-		target.querySelectorAll('.visual-math button')[1]!.click();
+		(target.querySelectorAll('.visual-math button')[1] as HTMLButtonElement).click();
 		assert.equal(actions.length, 2); assert.equal(actions[1]!.span.from, actions[0]!.span.from + 1);
 		const current = editor.field(sourceState).projection.document;
 		const located = equationAt(current, parseSource(current), actions[1]!.span.from + 2)!;
 		assert.ok(located);
 		const edit = equationEditTransaction(editor, located, { latex: '\\sqrt{4}+\\alpha', inline: true })!;
 		assert.ok(edit); editor = edit.state; view.refresh();
-		const stale = target.querySelectorAll('.visual-math button')[1]!;
+		const stale = target.querySelectorAll('.visual-math button')[1] as HTMLButtonElement;
 		assert.equal(stale.disabled, true); stale.click(); assert.equal(actions.length, 2);
 		assert.throws(() => equationEditTransaction(editor, located, { latex: 'z', inline: true }), /STALE_EQUATION/);
 		view.sync(parseSource(editor.field(sourceState).projection.document));
-		const fresh = target.querySelectorAll('.visual-math button')[1]!;
+		const fresh = target.querySelectorAll('.visual-math button')[1] as HTMLButtonElement;
 		fresh.click(); assert.equal(actions.length, 3);
 		assert.deepEqual(actions[2]!.draft, { latex: '\\sqrt{4}+\\alpha', inline: true });
 		assert.equal(editor.field(sourceState).projection.document.read(actions[2]!.span.from, actions[2]!.span.to), '\\(\\sqrt{4}+\\alpha\\)');
@@ -220,14 +209,13 @@ test('true inline DOM buttons track adjacent edits and dedicated equation edits 
 				assert.equal(action.draft.latex, 'y');
 			}
 		}
-		const finalButton = target.querySelector('.visual-math button')!;
+		const finalButton = target.querySelector('.visual-math button') as HTMLButtonElement;
 		const beforeDispose = actions.length;
 		view.dispose(); view.dispose(); finalButton.click(); stale.click(); fresh.click(); retired.click();
 		assert.equal(actions.length, beforeDispose);
 		assert.equal(target.children.length, 0);
 		await new Promise(resolve => setTimeout(resolve, 30));
 	} finally {
-		view.dispose(); dom.window.close();
-		for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+		view.dispose(); fixture.restore();
 	}
 });

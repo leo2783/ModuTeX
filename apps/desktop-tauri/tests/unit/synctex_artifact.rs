@@ -8,29 +8,15 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use uuid::Uuid;
+use crate::test_support::TempTestDir;
 
-struct TestDirectory(PathBuf);
-
+struct TestDirectory(TempTestDir);
 impl TestDirectory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "modutex-synctex-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(TempTestDir::new("synctex"))
     }
-
     fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 

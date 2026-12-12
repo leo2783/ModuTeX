@@ -1,0 +1,19 @@
+.reading-page { flex: 1; min-height: 0; min-width: 0; display: grid; background: var(--surface); }
+.reading-page .reading-nav { padding: 24px 12px; overflow-y: auto; overflow-x: hidden; border-inline-end: 1px solid var(--line); min-width: 0; }
+.reading-page .reading-nav a { display: block; padding: 10px 12px; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; word-break: break-word; line-height: 1.4; border-radius: 4px; }
+.reading-page .reading-nav a:hover { background: var(--selection); }
+.reading-page .reading-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.reading-page .reading-nav [aria-current='page'] { background: var(--selection); color: var(--accent); font-weight: 600; }
+.reading-page .reading-pane { min-width: 0; max-width: 100%; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; }
+.reading-page header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 24px; min-width: 0; }
+.reading-page h1 { margin: 0; font-size: 28px; font-weight: 600; overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+.reading-page h1:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.reading-page a { color: var(--accent); text-underline-offset: 3px; }
+.reading-page .code-container { max-width: 72ch; min-width: 0; margin: 16px 0; border-radius: 4px; overflow: hidden; }
+.reading-page .code-block { background: var(--canvas); padding: 16px; overflow-x: auto; white-space: pre; margin: 0; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.reading-page code { font: 0.95em Consolas, monospace; }
+@media (max-width: 620px) {
+	.reading-page { display: flex; flex-direction: column; }
+	.reading-page .reading-nav { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 8px; border-inline-end: none; border-bottom: 1px solid var(--line); max-width: 100%; box-sizing: border-box; }
+	.reading-page .reading-nav a { flex: 0 0 auto; padding: 8px 10px; font-size: 14px; }
+}

@@ -1,316 +1,59 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import {
+	createTablePanelHarness,
+	installConfirmationObserver,
+	installMatchMediaShim,
+	type ConfirmationObserver,
+	type SvelteClientHarness
+} from '../helpers/svelte-client-harness.ts';
 import { createTable, parseTable, tableSource } from '../../src/features/tables/source.ts';
 
-type DOMWindow = Window & typeof globalThis & { close(): void };
 type Locale = 'zh-Hant' | 'en';
 type PanelController = {
 	setLocale: (locale: Locale) => void;
 	setActive: (active: boolean) => void;
 	setLocked: (locked: boolean) => void;
 };
-type ClientModule = {
-	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
-	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
-	flushSync: (fn?: () => void) => void;
-	tick: () => Promise<void>;
-	TablePanelHarness: unknown;
-};
 type Insertion = { source: string; booktabs: boolean | undefined };
 
-const require = createRequire(import.meta.url);
-const { JSDOM } = require('jsdom') as {
-	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
-};
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-const tablePanelPath = fileURLToPath(new URL('../../src/features/tables/TablePanel.svelte', import.meta.url)).replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: DOMWindow } | null = null;
-let client: ClientModule | null = null;
-const previousDescriptors = new Map<string, PropertyDescriptor | undefined>();
-let originalConfirmDescriptor: PropertyDescriptor | undefined;
-let confirmDescriptorCaptured = false;
-let originalMatchMediaDescriptor: PropertyDescriptor | undefined;
-let matchMediaDescriptorCaptured = false;
-
-const confirmationMessages: string[] = [];
-const confirmationChoices: boolean[] = [];
-let unexpectedConfirmationCalls = 0;
-
-function restoreGlobals(): void {
-	for (const [key, descriptor] of previousDescriptors) {
-		try {
-			if (descriptor === undefined) Reflect.deleteProperty(globalThis, key);
-			else Object.defineProperty(globalThis, key, descriptor);
-		} catch {
-			// Continue restoring the remaining globals.
-		}
-	}
-	previousDescriptors.clear();
-}
-
-function restoreWindowProperty(win: DOMWindow, key: string, descriptor: PropertyDescriptor | undefined): void {
-	if (descriptor === undefined) Reflect.deleteProperty(win, key);
-	else Object.defineProperty(win, key, descriptor);
-}
-
-function cleanup(): void {
-	if (dom) {
-		const win = dom.window;
-		if (confirmDescriptorCaptured) {
-			try {
-				restoreWindowProperty(win, 'confirm', originalConfirmDescriptor);
-			} catch {
-				// Continue cleanup if a host property cannot be restored.
-			}
-			confirmDescriptorCaptured = false;
-		}
-		if (matchMediaDescriptorCaptured) {
-			try {
-				restoreWindowProperty(win, 'matchMedia', originalMatchMediaDescriptor);
-			} catch {
-				// Continue cleanup if a host property cannot be restored.
-			}
-			matchMediaDescriptorCaptured = false;
-		}
-		try {
-			win.close();
-		} catch {
-			// Still restore globals and remove the isolated build directory.
-		}
-		dom = null;
-	}
-	restoreGlobals();
-	if (tempDir) {
-		fs.rmSync(tempDir, { recursive: true, force: true });
-		tempDir = null;
-	}
-	confirmationMessages.length = 0;
-	confirmationChoices.length = 0;
-	unexpectedConfirmationCalls = 0;
-	client = null;
-}
-
-function installBrowserGlobals(win: DOMWindow): void {
-	const explicitDomKeys = [
-		'window',
-		'document',
-		'navigator',
-		'location',
-		'Node',
-		'Element',
-		'HTMLElement',
-		'HTMLMediaElement',
-		'Document',
-		'DocumentFragment',
-		'Text',
-		'Comment',
-		'CharacterData',
-		'Attr',
-		'HTMLInputElement',
-		'HTMLSelectElement',
-		'HTMLOptionElement',
-		'HTMLButtonElement',
-		'HTMLAnchorElement',
-		'HTMLDivElement',
-		'HTMLParagraphElement',
-		'HTMLHeadingElement',
-		'HTMLFormElement',
-		'HTMLFieldSetElement',
-		'HTMLTextAreaElement',
-		'HTMLPreElement',
-		'HTMLSpanElement',
-		'HTMLTableElement',
-		'HTMLTableSectionElement',
-		'HTMLTableRowElement',
-		'HTMLTableCellElement',
-		'HTMLLegendElement',
-		'HTMLCanvasElement',
-		'HTMLTemplateElement',
-		'HTMLStyleElement',
-		'HTMLLinkElement',
-		'Event',
-		'EventTarget',
-		'CustomEvent',
-		'KeyboardEvent',
-		'MouseEvent',
-		'StorageEvent',
-		'BeforeUnloadEvent',
-		'HashChangeEvent',
-		'UIEvent',
-		'MutationObserver',
-		'Storage'
-	] as const;
-
-	for (const key of explicitDomKeys) {
-		previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		if (key in win) {
-			const value = (win as unknown as Record<string, unknown>)[key];
-			Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
-		}
-	}
-
-	previousDescriptors.set('requestAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame'));
-	Object.defineProperty(globalThis, 'requestAnimationFrame', {
-		value: (callback: FrameRequestCallback) => setTimeout(callback, 0),
-		writable: true,
-		configurable: true
-	});
-	previousDescriptors.set('cancelAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame'));
-	Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-		value: (id: number) => clearTimeout(id),
-		writable: true,
-		configurable: true
-	});
-
-	class JSDOMMediaQueryList extends EventTarget implements MediaQueryList {
-		readonly media: string;
-		readonly matches = false;
-		onchange: ((this: MediaQueryList, event: MediaQueryListEvent) => void) | null = null;
-
-		constructor(query: string) {
-			super();
-			this.media = query;
-		}
-
-		addListener(callback: ((this: MediaQueryList, event: MediaQueryListEvent) => void) | null): void {
-			if (callback) this.addEventListener('change', callback as unknown as EventListener);
-		}
-
-		removeListener(callback: ((this: MediaQueryList, event: MediaQueryListEvent) => void) | null): void {
-			if (callback) this.removeEventListener('change', callback as unknown as EventListener);
-		}
-	}
-
-	originalMatchMediaDescriptor = Object.getOwnPropertyDescriptor(win, 'matchMedia');
-	matchMediaDescriptorCaptured = true;
-	Object.defineProperty(win, 'matchMedia', {
-		value: (query: string) => new JSDOMMediaQueryList(query),
-		writable: true,
-		configurable: true
-	});
-}
-
-function installConfirmationObserver(win: DOMWindow): void {
-	originalConfirmDescriptor = Object.getOwnPropertyDescriptor(win, 'confirm');
-	confirmDescriptorCaptured = true;
-	Object.defineProperty(win, 'confirm', {
-		value: (message?: string): boolean => {
-			confirmationMessages.push(message ?? '');
-			const choice = confirmationChoices.shift();
-			if (choice === undefined) {
-				unexpectedConfirmationCalls++;
-				throw new Error('No explicit test user response was queued for window.confirm');
-			}
-			return choice;
-		},
-		writable: true,
-		configurable: true
-	});
-}
+let harness: SvelteClientHarness<{ TablePanelHarness: unknown }> | null = null;
+let confirmObserver: ConfirmationObserver | null = null;
+let confirmationMessages: string[] = [];
+let confirmationChoices: boolean[] = [];
 
 function assertNoConfirmationSince(start: number): void {
-	assert.equal(unexpectedConfirmationCalls, 0, 'Every window.confirm call must have an explicit test response');
-	assert.deepEqual(confirmationMessages.slice(start), [], 'This operation must not request confirmation');
-	assert.equal(confirmationChoices.length, 0, 'No test user response should be left unused');
+	assert.ok(confirmObserver);
+	confirmObserver.assertNoneSince(start);
 }
 
 function assertConfirmationSince(start: number, expectedMessage: string): void {
-	assert.equal(unexpectedConfirmationCalls, 0, 'Every window.confirm call must have an explicit test response');
-	assert.deepEqual(confirmationMessages.slice(start), [expectedMessage]);
-	assert.equal(confirmationChoices.length, 0, 'The component must consume the explicit user response');
+	assert.ok(confirmObserver);
+	confirmObserver.assertOneSince(start, expectedMessage);
 }
 
 test.after(() => {
-	cleanup();
+	harness?.dispose();
+	harness = null;
+	confirmObserver = null;
 });
 
 test.before(
 	async () => {
-		confirmationMessages.length = 0;
-		confirmationChoices.length = 0;
-		unexpectedConfirmationCalls = 0;
-
-		const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'table-panel-client-'));
-		tempDir = buildDir;
-		const harnessFile = path.join(buildDir, 'TablePanelHarness.svelte');
-		const entryFile = path.join(buildDir, 'entry.js');
-		const normalizedHarnessFile = harnessFile.replaceAll('\\', '/');
-
-		fs.writeFileSync(
-			harnessFile,
-			`<script lang="ts">
-	import TablePanel from ${JSON.stringify(tablePanelPath)};
-	type Locale = 'zh-Hant' | 'en';
-	type Controller = {
-		setLocale: (locale: Locale) => void;
-		setActive: (active: boolean) => void;
-		setLocked: (locked: boolean) => void;
-	};
-	let { initialLocale = 'zh-Hant', onInsert, onClose, onPanelController } = $props<{
-		initialLocale?: Locale;
-		onInsert: (source: string, booktabs?: boolean) => void;
-		onClose: () => void;
-		onPanelController: (controller: Controller) => void;
-	}>();
-	let locale = $state<Locale>(initialLocale);
-	let active = $state(true);
-	let locked = $state(false);
-	onPanelController({
-		setLocale: (next: Locale) => { locale = next; },
-		setActive: (next: boolean) => { active = next; },
-		setLocked: (next: boolean) => { locked = next; }
-	});
-</script>
-
-<TablePanel {active} {locked} {locale} {onInsert} {onClose} />
-`
-		);
-		fs.writeFileSync(
-			entryFile,
-			`import { mount, unmount, flushSync, tick } from 'svelte';
-import TablePanelHarness from ${JSON.stringify(normalizedHarnessFile)};
-export { mount, unmount, flushSync, tick, TablePanelHarness };
-`
-		);
-
-		await build({
-			configFile: false,
-			root: frontendRoot,
-			cacheDir: path.join(buildDir, '.vite-cache'),
-			plugins: [svelte()],
-			resolve: { conditions: ['browser', 'default'] },
-			build: {
-				write: true,
-				outDir: buildDir,
-				emptyOutDir: false,
-				lib: {
-					entry: entryFile,
-					formats: ['es'],
-					fileName: () => 'table-panel-client.mjs'
-				},
-				sourcemap: false,
-				minify: false
-			},
-			logLevel: 'silent'
-		});
-
-		dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
-			url: 'https://modutex.test'
-		});
-		installBrowserGlobals(dom.window);
-		installConfirmationObserver(dom.window);
-
-		const bundleUrl = pathToFileURL(path.join(buildDir, 'table-panel-client.mjs')).href;
-		client = (await import(bundleUrl)) as ClientModule;
+		harness = (await createTablePanelHarness({
+			prefix: 'table-panel-client-',
+			bundleName: 'table-panel-client.mjs',
+			setupDom: (d) => {
+				const restoreMatchMedia = installMatchMediaShim(d.window);
+				confirmObserver = installConfirmationObserver(d.window);
+				confirmationMessages = confirmObserver.messages;
+				confirmationChoices = confirmObserver.choices;
+				return () => {
+					confirmObserver?.restore();
+					restoreMatchMedia();
+				};
+			}
+		})) as SvelteClientHarness<{ TablePanelHarness: unknown }>;
 	},
 	{ timeout: 120_000 }
 );
@@ -319,11 +62,10 @@ test(
 	'TablePanel client serializes table settings, confirms destructive edits, localizes, and disables controls',
 	{ timeout: 30_000 },
 	async () => {
-		assert.ok(dom, 'The JSDOM browser environment must be initialized');
-		assert.ok(client, 'The actual Vite-built Svelte client must be loaded');
-		const win = dom.window;
-		const api = client;
-		const container = win.document.getElementById('app');
+		assert.ok(harness, 'The Vite-built Svelte client harness must be initialized');
+		const win = harness.dom.window;
+		const api = harness.client;
+		const container = harness.target;
 		assert.ok(container);
 
 		const insertions: Insertion[] = [];
@@ -679,7 +421,7 @@ test(
 
 			assert.deepEqual(confirmationMessages, Array(4).fill(confirmationMessage));
 			assert.equal(confirmationChoices.length, 0);
-			assert.equal(unexpectedConfirmationCalls, 0);
+			assert.equal(confirmObserver?.unexpectedCalls(), 0);
 			assert.equal(closeCalls, 0);
 		} finally {
 			if (mounted !== undefined) {

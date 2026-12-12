@@ -21,20 +21,6 @@ g1-prototypes = []
 mcp = ["dep:rmcp", "dep:hyper", "dep:hyper-util"]
 
 [[bin]]
-name = "tectonic_smoke"
-path = "tests/tools/tectonic_smoke.rs"
-required-features = ["g1-prototypes"]
-test = false
-bench = false
-
-[[bin]]
-name = "terminal_smoke"
-path = "tests/tools/terminal_smoke.rs"
-required-features = ["g1-prototypes"]
-test = false
-bench = false
-
-[[bin]]
 name = "modutex-mcp-stdio"
 path = "src/bin/modutex-mcp-stdio.rs"
 required-features = ["mcp"]

@@ -10,7 +10,7 @@ use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -155,8 +155,15 @@ impl Default for CompileArtifacts {
     }
 }
 
+struct CompileBootstrap {
+    resource_dir: PathBuf,
+    cache_dir: PathBuf,
+    filesystem: Arc<FilesystemService>,
+}
+
 struct CompileRuntime {
-    service: CompileService,
+    bootstrap: CompileBootstrap,
+    service: OnceLock<Result<CompileService, String>>,
     filesystem: Arc<FilesystemService>,
     config_store: CompileConfigStore,
     artifacts: Mutex<CompileArtifacts>,
@@ -182,39 +189,63 @@ impl FrontendCompileState {
             .path()
             .app_cache_dir()
             .map_err(|error| error.to_string())?;
-
-        // Packaged resources take precedence over the bounded development
-        // lookup. Neither renderer input nor PATH participates in selection.
-        let executable =
-            select_managed_tectonic(&resource_dir, Path::new(env!("CARGO_MANIFEST_DIR")));
-
-        let managed = ManagedProfile::new(
-            executable,
-            cache_dir.join("tectonic"),
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(|error| error.to_string())?;
-        let system = trusted_system_tex_profile();
-        let config =
-            TrustedCompileConfig::new(cache_dir.join("compile-temp"), Some(managed), system)
-                .map_err(|error| error.to_string())?;
         let app_data_dir = app
             .path()
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         let config_store = CompileConfigStore::new(app_data_dir);
-        let service = CompileService::new(Arc::clone(&filesystem), config)
-            .map_err(|error| error.to_string())?;
 
         Ok(Self {
             inner: Arc::new(CompileRuntime {
-                service,
+                bootstrap: CompileBootstrap {
+                    resource_dir,
+                    cache_dir,
+                    filesystem: Arc::clone(&filesystem),
+                },
+                service: OnceLock::new(),
                 filesystem,
                 config_store,
                 artifacts: Mutex::new(CompileArtifacts::default()),
             }),
         })
+    }
+
+    fn init_service(bootstrap: &CompileBootstrap) -> Result<CompileService, String> {
+        // Packaged resources take precedence over the bounded development
+        // lookup. Neither renderer input nor PATH participates in selection.
+        let executable = select_managed_tectonic(
+            &bootstrap.resource_dir,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        );
+
+        let managed = ManagedProfile::new(
+            executable,
+            bootstrap.cache_dir.join("tectonic"),
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|error| error.to_string())?;
+        let system = trusted_system_tex_profile();
+        let config = TrustedCompileConfig::new(
+            bootstrap.cache_dir.join("compile-temp"),
+            Some(managed),
+            system,
+        )
+        .map_err(|error| error.to_string())?;
+        CompileService::new(Arc::clone(&bootstrap.filesystem), config)
+            .map_err(|error| error.to_string())
+    }
+
+    fn service(&self) -> Result<&CompileService, String> {
+        self.inner
+            .service
+            .get_or_init(|| Self::init_service(&self.inner.bootstrap))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn warm_up(&self) {
+        let _ = self.service();
     }
 
     fn lock_artifacts(&self) -> MutexGuard<'_, CompileArtifacts> {
@@ -249,8 +280,7 @@ impl FrontendCompileState {
             &workspace_id,
             origin,
             |config, custom_allowed| {
-                self.inner
-                    .service
+                self.service()?
                     .start_with_workspace_config(
                         owner,
                         request,
@@ -311,7 +341,10 @@ impl FrontendCompileState {
         owner: &OwnerId,
         run_id: &RunId,
     ) -> Result<bool, CompileServiceError> {
-        self.inner.service.cancel_run(owner, run_id)
+        let Some(Ok(service)) = self.inner.service.get() else {
+            return Err(CompileServiceError::UnknownRun);
+        };
+        service.cancel_run(owner, run_id)
     }
 
     pub(crate) fn wait_run_result_with_artifacts(
@@ -320,9 +353,10 @@ impl FrontendCompileState {
         run_id: &RunId,
         timeout: Duration,
     ) -> Result<Option<CompileDelivery>, CompileServiceError> {
-        self.inner
-            .service
-            .wait_run_result_with_artifacts(owner, run_id, timeout)
+        let Some(Ok(service)) = self.inner.service.get() else {
+            return Err(CompileServiceError::UnknownRun);
+        };
+        service.wait_run_result_with_artifacts(owner, run_id, timeout)
     }
 
     fn next_order(artifacts: &mut CompileArtifacts) -> Result<u64, String> {
@@ -532,13 +566,23 @@ impl FrontendCompileState {
     }
 
     pub(crate) fn close_workspace(&self, owner: &OwnerId, workspace_id: &WorkspaceId) -> usize {
-        let affected = self.inner.service.close_workspace(owner, workspace_id);
+        let affected = self
+            .inner
+            .service
+            .get()
+            .and_then(|res| res.as_ref().ok())
+            .map_or(0, |service| service.close_workspace(owner, workspace_id));
         self.purge_workspace(owner, workspace_id);
         affected
     }
 
     pub(crate) fn revoke_owner(&self, owner: &OwnerId) -> usize {
-        let affected = self.inner.service.revoke_owner(owner);
+        let affected = self
+            .inner
+            .service
+            .get()
+            .and_then(|res| res.as_ref().ok())
+            .map_or(0, |service| service.revoke_owner(owner));
         self.purge_owner(owner);
         affected
     }

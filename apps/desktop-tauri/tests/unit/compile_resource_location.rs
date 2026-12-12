@@ -3,33 +3,19 @@ use super::{
     development_tectonic_executable, select_managed_tectonic, MAX_REPOSITORY_ANCESTORS,
     PINNED_TECTONIC_RELATIVE_PATH, REPOSITORY_DESKTOP_MANIFEST, REPOSITORY_FRONTEND_MARKER,
 };
+use crate::test_support::TempTestDir;
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
-use uuid::Uuid;
 
-struct TestDirectory(PathBuf);
-
+struct TestDirectory(TempTestDir);
 impl TestDirectory {
     fn new() -> Self {
-        let path = env::temp_dir().join(format!(
-            "modutex-compile-resource-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        fs::create_dir(&path).expect("create isolated resource test directory");
-        Self(path)
+        Self(TempTestDir::new("compile-resource"))
     }
-
     fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 

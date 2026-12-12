@@ -11,7 +11,7 @@ import { imagePath } from '../images/store.ts';
 import { imageCell, clipboardImage } from '../images/view.ts';
 import { formatShortcut, type TextFormat } from '../source-editor/format.ts';
 import type { StructureSelection } from '../source-editor/structure.ts';
-import { advanceVisual, prepareVisualEdit, projectVisual, visualCaretAnchor, visualSchema, visualMarkName, createVisualMark, supportedVisualMark, type VisualProjection } from './schema.ts';
+import { advanceVisual, prepareVisualEdit, projectVisual, projectedBlockAt, projectedBlockCount, projectedCellBoundAt, projectedSegmentsAt, visualCaretAnchor, visualSchema, visualMarkName, createVisualMark, supportedVisualMark, type VisualProjection } from './schema.ts';
 import { text, type Language } from '../../i18n/text.ts';
 import { numericDatePreview } from '../compile/document-date.ts';
 import { CELL_BEGIN, CELL_END } from './cell-boundaries.ts';
@@ -94,6 +94,9 @@ export class VisualEditor {
 	private cachedEditable: boolean | undefined = undefined;
 	private cachedLocale: string | undefined = undefined;
 	private cachedSelectedCell: number | null = null;
+	private cachedButtonRefreshKey = '';
+	private cellDomElements: HTMLElement[] = [];
+	private appliedSelectedCellDom: number | null = null;
 	private toolbarKey = '';
 	private commandMode = false;
 	private dragCleanup: (() => void) | null = null;
@@ -236,11 +239,13 @@ export class VisualEditor {
 	private selectCell(index: number | null): void {
 		if (index !== null) index = this.cellFirst(index);
 		if (this.disposed || this.selectedCellIndex === index) return;
+		const previousSelected = this.selectedCellIndex;
 		this.selectedCellIndex = index;
 		const span = index === null ? null : this.cellSpan(index);
 		this.cellOriginal = span && this.view.state.doc.child(index!).type.name === 'source_block'
 			? this.options.source().read(span.from, span.to) : null;
 		if (span) this.options.cellSelected?.(span);
+		this.syncSelectedCellDomClass(previousSelected, index);
 		this.cachedDecorations = null;
 		if (this.view) {
 			this.view.dispatch(this.view.state.tr);
@@ -248,20 +253,70 @@ export class VisualEditor {
 		this.refreshCellToolbar();
 	}
 
+	private syncAllCellDomAttributes(): void {
+		if (this.disposed || !this.projection) return;
+		const doc = this.view.state.doc;
+		const count = doc.childCount;
+		const selected = this.selectedCellIndex;
+		const doms: HTMLElement[] = new Array(count);
+		let pos = 0;
+		for (let i = 0; i < count; i++) {
+			const child = doc.child(i);
+			const el = this.view.nodeDOM(pos);
+			if (el instanceof HTMLElement) {
+				const first = this.cellFirst(i), last = this.cellLast(i);
+				const isSelected = first === selected;
+				el.classList.toggle('notebook-cell', first === i);
+				el.classList.toggle('notebook-cell-continuation', first !== i);
+				el.classList.toggle('compound-cell', first !== last);
+				el.classList.toggle('cell-end', i === last);
+				el.classList.toggle('is-selected', isSelected);
+				if (first === i) el.dataset.cellIndex = String(i);
+				else delete el.dataset.cellIndex;
+				el.dataset.cellPart = String(i);
+				el.dataset.cellOwner = String(first);
+				el.dataset.cellType = child.type.name;
+				doms[i] = el;
+			}
+			pos += child.nodeSize;
+		}
+		this.cellDomElements = doms;
+		this.appliedSelectedCellDom = selected;
+	}
+
+	private syncSelectedCellDomClass(previous: number | null, next: number | null): void {
+		if (this.disposed || !this.projection) return;
+		const count = this.view.state.doc.childCount;
+		if (this.cellDomElements.length !== count) {
+			this.syncAllCellDomAttributes();
+			return;
+		}
+		const updateRange = (cellStart: number | null, active: boolean) => {
+			if (cellStart === null || cellStart < 0 || cellStart >= count) return;
+			const first = this.cellFirst(cellStart), last = this.cellLast(cellStart);
+			for (let i = first; i <= last && i < count; i++) {
+				this.cellDomElements[i]?.classList.toggle('is-selected', active);
+			}
+		};
+		updateRange(previous, false);
+		updateRange(next, true);
+		this.appliedSelectedCellDom = next;
+	}
+
 	private cellSpan(index: number): SourceSpan | null {
 		if (!this.projection) return null;
 		const source = this.options.source();
 		if (this.projection.documentId !== source.documentId || this.projection.version !== source.version) return null;
-		if (index < 0 || index >= this.projection.document.childCount) return null;
-		const child = this.projection.document.child(index);
-		const cell = this.projection.cellBounds?.[index];
+		if (index < 0 || index >= projectedBlockCount(this.projection)) return null;
+		const child = projectedBlockAt(this.projection, index);
+		const cell = projectedCellBoundAt(this.projection, index);
 		const from = cell?.from ?? child.attrs.from;
 		const to = cell?.to ?? child.attrs.to;
 		if (typeof from !== 'number' || typeof to !== 'number' || from < 0 || to > source.length || from > to) return null;
 		return { documentId: this.projection.documentId, version: this.projection.version, from, to };
 	}
-	private cellFirst(index: number): number { return this.projection?.cellBounds?.[index]?.first ?? index; }
-	private cellLast(index: number): number { return this.projection?.cellBounds?.[index]?.last ?? index; }
+	private cellFirst(index: number): number { return this.projection ? (projectedCellBoundAt(this.projection, index)?.first ?? index) : index; }
+	private cellLast(index: number): number { return this.projection ? (projectedCellBoundAt(this.projection, index)?.last ?? index) : index; }
 	private adjacentCell(index: number, direction: -1 | 1): number {
 		return direction < 0 ? this.cellFirst(this.cellFirst(index) - 1) : this.cellLast(index) + 1;
 	}
@@ -292,10 +347,10 @@ export class VisualEditor {
 	}
 	private isBodyCell(index: number): boolean {
 		const projection = this.projection;
-		if (!projection || index < 0 || index >= projection.document.childCount) return false;
+		if (!projection || index < 0 || index >= projectedBlockCount(projection)) return false;
 		const source = this.options.source();
 		if (projection.documentId !== source.documentId || projection.version !== source.version) return false;
-		const child = projection.document.child(index), from = child.attrs.from, to = child.attrs.to;
+		const child = projectedBlockAt(projection, index), from = child.attrs.from, to = child.attrs.to;
 		if (typeof from !== 'number' || typeof to !== 'number' || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > source.length) return false;
 		const start = projection.bodyStart, end = projection.bodyEnd;
 		if (start === undefined && end === undefined) return true;
@@ -608,10 +663,15 @@ export class VisualEditor {
 					const decorations: Decoration[] = [];
 					let currentPos = 0;
 					const count = doc.childCount;
+					const windowed = count > 64;
+					const anchor = selected ?? 0;
+					const windowStart = windowed ? Math.max(0, anchor - 32) : 0;
+					const windowEnd = windowed ? Math.min(count, anchor + 32) : count;
 					for (let i = 0; i <= count; i++) {
 						const boundaryIndex = i;
 						const pos = currentPos;
-						if (i === count || this.cellFirst(i) === i) decorations.push(Decoration.widget(pos, () => this.createBoundaryElement(boundaryIndex), {
+						const inWindow = !windowed || (i >= windowStart && i <= windowEnd);
+						if (inWindow && (i === count || this.cellFirst(i) === i)) decorations.push(Decoration.widget(pos, () => this.createBoundaryElement(boundaryIndex), {
 							side: i === 0 ? -1 : 1,
 							stopEvent: () => true,
 							key: `boundary-${loc}-${boundaryIndex}`
@@ -619,15 +679,8 @@ export class VisualEditor {
 						if (i < count) {
 							const child = doc.child(i);
 							const first = this.cellFirst(i), last = this.cellLast(i);
-							if (first === i) decorations.push(Decoration.widget(pos, () => this.createDragHandle(i), { side: 0, stopEvent: () => true, destroy: dom => disposeCellDragHandle(dom as HTMLElement), key: `cell-grip-${loc}-${i}-${editable}` }));
+							if (inWindow && first === i) decorations.push(Decoration.widget(pos, () => this.createDragHandle(i), { side: 0, stopEvent: () => true, destroy: dom => disposeCellDragHandle(dom as HTMLElement), key: `cell-grip-${loc}-${i}-${editable}` }));
 							const isSelected = first === selected;
-							decorations.push(Decoration.node(pos, pos + child.nodeSize, {
-								class: `${first === i ? 'notebook-cell' : 'notebook-cell-continuation'}${first !== last ? ' compound-cell' : ''}${i === last ? ' cell-end' : ''}${isSelected ? ' is-selected' : ''}`,
-								...(first === i ? { 'data-cell-index': String(i) } : {}),
-								'data-cell-part': String(i),
-								'data-cell-owner': String(first),
-								'data-cell-type': child.type.name
-							}));
 							if (isSelected && first === i && !this.options.cellToolbar) {
 								decorations.push(Decoration.widget(pos, () => this.createCellToolbarElement(i), {
 									side: 1,
@@ -1009,35 +1062,39 @@ export class VisualEditor {
 			this.refreshedEditable = acceptsText;
 			this.refreshedLabel = label;
 		}
-		const rawText = this.text('編輯原始碼', 'Edit source');
-		for (const button of this.rawButtons) {
-			const disabled = !editable || !this.options.raw;
-			if (button.disabled !== disabled) button.disabled = disabled;
-			const label = button.dataset.code === 'true' ? this.text('編輯程式碼', 'Edit code') : rawText;
-			if (button.textContent !== label) button.textContent = label;
-		}
-		const tableText = this.text('編輯表格', 'Edit table');
-		for (const button of this.tableButtons) {
-			const disabled = !editable || !this.options.table;
-			if (button.disabled !== disabled) button.disabled = disabled;
-			if (button.getAttribute('aria-label') !== tableText) button.setAttribute('aria-label', tableText);
-		}
-		const equationText = this.text('編輯公式', 'Edit equation');
-		for (const button of this.equationButtons) {
-			const disabled = !editable || !this.options.equation;
-			if (button.disabled !== disabled) button.disabled = disabled;
-			if (button.getAttribute('aria-label') !== equationText) button.setAttribute('aria-label', equationText);
-		}
-		const inserterDisabled = !editable || !this.options.insertBlock;
-		for (const button of this.inserterButtons) {
-			if (!button.isConnected) { this.inserterButtons.delete(button); continue; }
-			if (button.disabled !== inserterDisabled) button.disabled = inserterDisabled;
-		}
-		const actionDisabled = !editable || !this.options.cellAction;
-		for (const button of this.cellActionButtons) {
-			if (!button.isConnected) { this.cellActionButtons.delete(button); continue; }
-			const disabled = actionDisabled || button.dataset.atEdge === 'true';
-			if (button.disabled !== disabled) button.disabled = disabled;
+		const buttonRefreshKey = `${editable}:${this.options.locale?.() ?? 'zh-Hant'}:${this.rawButtons.size}:${this.tableButtons.size}:${this.equationButtons.size}:${this.inserterButtons.size}:${this.cellActionButtons.size}`;
+		if (buttonRefreshKey !== this.cachedButtonRefreshKey) {
+			this.cachedButtonRefreshKey = buttonRefreshKey;
+			const rawText = this.text('編輯原始碼', 'Edit source');
+			for (const button of this.rawButtons) {
+				const disabled = !editable || !this.options.raw;
+				if (button.disabled !== disabled) button.disabled = disabled;
+				const label = button.dataset.code === 'true' ? this.text('編輯程式碼', 'Edit code') : rawText;
+				if (button.textContent !== label) button.textContent = label;
+			}
+			const tableText = this.text('編輯表格', 'Edit table');
+			for (const button of this.tableButtons) {
+				const disabled = !editable || !this.options.table;
+				if (button.disabled !== disabled) button.disabled = disabled;
+				if (button.getAttribute('aria-label') !== tableText) button.setAttribute('aria-label', tableText);
+			}
+			const equationText = this.text('編輯公式', 'Edit equation');
+			for (const button of this.equationButtons) {
+				const disabled = !editable || !this.options.equation;
+				if (button.disabled !== disabled) button.disabled = disabled;
+				if (button.getAttribute('aria-label') !== equationText) button.setAttribute('aria-label', equationText);
+			}
+			const inserterDisabled = !editable || !this.options.insertBlock;
+			for (const button of this.inserterButtons) {
+				if (!button.isConnected) { this.inserterButtons.delete(button); continue; }
+				if (button.disabled !== inserterDisabled) button.disabled = inserterDisabled;
+			}
+			const actionDisabled = !editable || !this.options.cellAction;
+			for (const button of this.cellActionButtons) {
+				if (!button.isConnected) { this.cellActionButtons.delete(button); continue; }
+				const disabled = actionDisabled || button.dataset.atEdge === 'true';
+				if (button.disabled !== disabled) button.disabled = disabled;
+			}
 		}
 		this.options.status(this.projection?.version === this.options.source().version ? 'ready' : 'updating');
 	}
@@ -1103,6 +1160,8 @@ export class VisualEditor {
 			? TextSelection.near(document.resolve(Math.min(deletion.position, document.content.size)))
 			: TextSelection.between(anchor, head);
 		this.view.updateState(EditorState.create({ doc: document, plugins: this.view.state.plugins, selection, ...(currentBreak ? {storedMarks: currentBreak.marks.map(createVisualMark)} : {}) }));
+		this.syncAllCellDomAttributes();
+		this.cachedButtonRefreshKey = '';
 		if (this.pendingMove) {
 			const pending = this.pendingMove; this.pendingMove = null;
 			if (pending.documentId === source.documentId && pending.version === source.version) {
@@ -1154,6 +1213,7 @@ export class VisualEditor {
 			if (span && this.view.state.doc.child(index).type.name === 'source_block') {
 				this.selectedCellIndex = index;
 				this.cellOriginal = source.read(span.from, span.to);
+				this.syncSelectedCellDomClass(this.appliedSelectedCellDom, index);
 			}
 		}
 		try {
@@ -1223,8 +1283,8 @@ export class VisualEditor {
 		if (!this.editable() || !this.projection) return null;
 		const selection = this.view.state.selection;
 		if (!(selection instanceof TextSelection) || !selection.$from.sameParent(selection.$to) || selection.$from.parent.type.name !== 'source_block') return null;
-		const index = selection.$from.index(0), node = this.projection.document.child(index);
-		const segments = this.projection.segments?.[index];
+		const index = selection.$from.index(0), node = projectedBlockAt(this.projection, index);
+		const segments = projectedSegmentsAt(this.projection, index);
 		if (segments) {
 			const segment = segments.find(segment => !segment.atom && segment.from <= selection.$from.parentOffset && segment.to >= selection.$to.parentOffset);
 			if (!segment) return null;
@@ -1239,17 +1299,17 @@ export class VisualEditor {
 		if (!this.editable() || !this.projection) return null;
 		const selection = this.view.state.selection;
 		if (!selection.$from.sameParent(selection.$to) || selection.$from.parent.type.name !== 'source_block') return null;
-		const index = selection.$from.index(0), node = this.projection.document.child(index);
+		const index = selection.$from.index(0), node = projectedBlockAt(this.projection, index);
 		if (selection.empty) {
 			const marks = this.view.state.storedMarks ?? selection.$from.marks();
 			const anchor = visualCaretAnchor(this.projection, index, node, selection.$from.parentOffset, 'right', marks.map(visualMarkName));
 			return anchor ? { documentId: this.projection.documentId, version: this.projection.version, from: anchor.from, to: anchor.from } : null;
 		}
-		if (this.projection.segments?.[index]?.some(segment => segment.atom && selection.$from.parentOffset < segment.to && selection.$to.parentOffset > segment.from)) return null;
+		const segs = projectedSegmentsAt(this.projection, index);
+		if (segs?.some(segment => segment.atom && selection.$from.parentOffset < segment.to && selection.$to.parentOffset > segment.from)) return null;
 		const boundary = (offset: number, start: boolean): number | null => {
-			const segments = this.projection!.segments?.[index];
-			if (segments) {
-				const candidates = segments.filter(segment => !segment.atom && segment.from <= offset && segment.to >= offset);
+			if (segs) {
+				const candidates = segs.filter(segment => !segment.atom && segment.from <= offset && segment.to >= offset);
 				const segment = candidates.find(segment => start ? segment.to > offset : segment.from < offset) ?? candidates[0];
 				return segment ? segment.editFrom + segment.boundaries[offset - segment.from]! : null;
 			}

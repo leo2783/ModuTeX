@@ -56,13 +56,19 @@ fn authorized_owner(
         .map_err(|error| GitCommandFailure::new("ACCESS_DENIED", error))
 }
 
-async fn spawn_git<T>(
-    operation: impl FnOnce() -> Result<T, GitCommandFailure> + Send + 'static,
+async fn run_git<T, F>(
+    window: &WebviewWindow,
+    files: &FrontendFilesState,
+    git: &FrontendGitState,
+    op: F,
 ) -> Result<T, GitCommandFailure>
 where
     T: Send + 'static,
+    F: FnOnce(FrontendGitState, OwnerId) -> Result<T, GitCommandFailure> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(operation)
+    let owner = authorized_owner(window, files)?;
+    let git = git.clone();
+    tauri::async_runtime::spawn_blocking(move || op(git, owner))
         .await
         .map_err(|error| GitCommandFailure::new("HOST_TASK_FAILED", error.to_string()))?
 }
@@ -116,9 +122,7 @@ pub(crate) async fn frontend_git_status(
     git: State<'_, FrontendGitState>,
     request: GitWorkspaceRequest,
 ) -> Result<GitStatus, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    spawn_git(move || git.status(&owner, &request.workspace_id)).await
+    run_git(&window, &files, &git, move |g, o| g.status(&o, &request.workspace_id)).await
 }
 
 #[tauri::command]
@@ -128,12 +132,11 @@ pub(crate) async fn frontend_git_diff(
     git: State<'_, FrontendGitState>,
     request: GitDiffRequest,
 ) -> Result<IpcResponse, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    let bytes =
-        spawn_git(move || git.diff(&owner, &request.workspace_id, request.staged, request.paths))
-            .await?;
-    Ok(IpcResponse::new(bytes))
+    run_git(&window, &files, &git, move |g, o| {
+        g.diff(&o, &request.workspace_id, request.staged, request.paths)
+    })
+    .await
+    .map(IpcResponse::new)
 }
 
 #[tauri::command]
@@ -143,10 +146,9 @@ pub(crate) async fn frontend_git_log(
     git: State<'_, FrontendGitState>,
     request: GitWorkspaceRequest,
 ) -> Result<IpcResponse, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    let bytes = spawn_git(move || git.log(&owner, &request.workspace_id)).await?;
-    Ok(IpcResponse::new(bytes))
+    run_git(&window, &files, &git, move |g, o| g.log(&o, &request.workspace_id))
+        .await
+        .map(IpcResponse::new)
 }
 
 #[tauri::command]
@@ -156,10 +158,9 @@ pub(crate) async fn frontend_git_show(
     git: State<'_, FrontendGitState>,
     request: GitWorkspaceRequest,
 ) -> Result<IpcResponse, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    let bytes = spawn_git(move || git.show(&owner, &request.workspace_id)).await?;
-    Ok(IpcResponse::new(bytes))
+    run_git(&window, &files, &git, move |g, o| g.show(&o, &request.workspace_id))
+        .await
+        .map(IpcResponse::new)
 }
 
 #[tauri::command]
@@ -169,9 +170,7 @@ pub(crate) async fn frontend_git_init(
     git: State<'_, FrontendGitState>,
     request: GitWorkspaceRequest,
 ) -> Result<(), GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    spawn_git(move || git.init(&owner, &request.workspace_id)).await
+    run_git(&window, &files, &git, move |g, o| g.init(&o, &request.workspace_id)).await
 }
 
 #[tauri::command]
@@ -181,9 +180,8 @@ pub(crate) async fn frontend_git_stage(
     git: State<'_, FrontendGitState>,
     request: GitPathsRequest,
 ) -> Result<(), GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    spawn_git(move || git.stage(&owner, &request.workspace_id, request.paths)).await
+    run_git(&window, &files, &git, move |g, o| g.stage(&o, &request.workspace_id, request.paths))
+        .await
 }
 
 #[tauri::command]
@@ -193,9 +191,10 @@ pub(crate) async fn frontend_git_unstage(
     git: State<'_, FrontendGitState>,
     request: GitPathsRequest,
 ) -> Result<(), GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    spawn_git(move || git.unstage(&owner, &request.workspace_id, request.paths)).await
+    run_git(&window, &files, &git, move |g, o| {
+        g.unstage(&o, &request.workspace_id, request.paths)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -205,12 +204,10 @@ pub(crate) async fn frontend_git_discard(
     git: State<'_, FrontendGitState>,
     request: GitPathsRequest,
 ) -> Result<bool, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
     let prompt = window.clone();
     let message = discard_confirmation_message(&request.paths);
-    spawn_git(move || {
-        git.discard(&owner, &request.workspace_id, request.paths, move || {
+    run_git(&window, &files, &git, move |g, o| {
+        g.discard(&o, &request.workspace_id, request.paths, move || {
             ask_discard_confirmation(prompt, message)
         })
     })
@@ -224,11 +221,11 @@ pub(crate) async fn frontend_git_commit(
     git: State<'_, FrontendGitState>,
     request: GitCommitRequest,
 ) -> Result<IpcResponse, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    let bytes =
-        spawn_git(move || git.commit(&owner, &request.workspace_id, request.message)).await?;
-    Ok(IpcResponse::new(bytes))
+    run_git(&window, &files, &git, move |g, o| {
+        g.commit(&o, &request.workspace_id, request.message)
+    })
+    .await
+    .map(IpcResponse::new)
 }
 
 #[tauri::command]
@@ -238,9 +235,7 @@ pub(crate) async fn frontend_git_user_name(
     git: State<'_, FrontendGitState>,
     request: GitWorkspaceRequest,
 ) -> Result<Option<String>, GitCommandFailure> {
-    let owner = authorized_owner(&window, files.inner())?;
-    let git = git.inner().clone();
-    spawn_git(move || git.user_name(&owner, &request.workspace_id)).await
+    run_git(&window, &files, &git, move |g, o| g.user_name(&o, &request.workspace_id)).await
 }
 
 #[cfg(test)]

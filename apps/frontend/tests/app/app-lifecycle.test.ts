@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict';
 import type { CompileIdentity, CompileRequest, FileEvent, FileRef, FileWatchFailure, SaveAsRequest, WriteRequest } from '@modutex/frontend-contracts';
-
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { savePreference } from '../../src/state/preferences.ts';
 import { NativeFilesFixture, type NativeFilesWatch } from '../helpers/native-files-fixture.ts';
-
-const require = createRequire(import.meta.url);
-
-type DOMWindow = Window & typeof globalThis & {
-	close(): void;
-};
+import {
+	createSvelteClientHarness,
+	deferred,
+	installWorkbenchDomShims,
+	toPosixPath,
+	waitFor,
+	type Deferred,
+	type DOMWindow,
+	type SvelteClientHarness
+} from '../helpers/svelte-client-harness.ts';
 
 type ClientModule = {
 	mount: (component: unknown, options: { target: HTMLElement; props?: Record<string, unknown> }) => unknown;
@@ -47,11 +46,6 @@ type NativeBridge = {
 	onWatchError(listener: (value: unknown) => void): () => void;
 };
 
-interface Deferred<T> {
-	readonly promise: Promise<T>;
-	readonly resolve: (value: T | PromiseLike<T>) => void;
-}
-
 interface ReadGate {
 	readonly path: string;
 	readonly entered: Deferred<void>;
@@ -75,27 +69,11 @@ type FrontendWatchDependencies = {
 	readonly onError: (failure: FileWatchFailure) => void;
 };
 
-const { JSDOM } = require('jsdom') as {
-	JSDOM: new (
-		html?: string,
-		options?: { url?: string; storageQuota?: number; pretendToBeVisual?: boolean }
-	) => {
-		window: DOMWindow;
-	};
-};
-
 const prefix = 'modutex.frontend.preferences.v1.';
 const fixtureRecentId = '123e4567-e89b-42d3-a456-426614174000';
 const fixtureCompileRunId = '123e4567-e89b-42d3-a456-426614174001';
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-const appPath = fileURLToPath(new URL('../../src/App.svelte', import.meta.url)).replaceAll('\\', '/');
-const workspaceFilesPanelPath = fileURLToPath(new URL('../../src/components/WorkspaceFilesPanel.svelte', import.meta.url)).replaceAll('\\', '/');
-
-function deferred<T>(): Deferred<T> {
-	let resolve!: (value: T | PromiseLike<T>) => void;
-	const promise = new Promise<T>((done) => { resolve = done; });
-	return { promise, resolve };
-}
+const appPath = toPosixPath(new URL('../../src/App.svelte', import.meta.url));
+const workspaceFilesPanelPath = toPosixPath(new URL('../../src/components/WorkspaceFilesPanel.svelte', import.meta.url));
 
 interface CompilePlan {
 	readonly started: Deferred<void>;
@@ -113,24 +91,8 @@ interface CompileHarness {
 	cancellationCount(): number;
 }
 
-async function waitFor<T>(
-	read: () => T | undefined,
-	milliseconds = 10_000,
-	pump?: () => Promise<void> | void
-): Promise<T> {
-	const deadline = Date.now() + milliseconds;
-	while (Date.now() < deadline) {
-		if (pump) await pump();
-		const value = read();
-		if (value !== undefined) return value;
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-	throw new Error('Timed out waiting for mounted App lifecycle result');
-}
-
-let tempDir: string | null = null;
+let harness: SvelteClientHarness<{ App: unknown; WorkspaceFilesPanel: unknown }> | null = null;
 let dom: { window: DOMWindow } | null = null;
-const previousDescriptors = new Map<string, PropertyDescriptor | undefined>();
 let mount!: ClientModule['mount'];
 let unmount!: ClientModule['unmount'];
 let flushSync!: ClientModule['flushSync'];
@@ -141,178 +103,44 @@ let setupWork: Promise<void> | null = null;
 const originalConsoleError = console.error;
 let clientRuntimeErrorCount = 0;
 
-function restoreGlobals(): void {
-	let firstFailure: unknown;
-	for (const [key, desc] of previousDescriptors) {
-		try {
-			if (desc === undefined) {
-				Reflect.deleteProperty(globalThis, key);
-			} else {
-				Object.defineProperty(globalThis, key, desc);
-			}
-		} catch (error) {
-			firstFailure ??= error;
-		}
-	}
-	previousDescriptors.clear();
-	if (firstFailure !== undefined) throw firstFailure;
-}
-
-class JSDOMMediaQueryList extends EventTarget implements MediaQueryList {
-	readonly media: string;
-	readonly matches: boolean;
-	onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null = null;
-	constructor(query: string, matches = false) {
-		super();
-		this.media = query;
-		this.matches = matches;
-	}
-	addListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void {
-		if (callback) this.addEventListener('change', callback as unknown as EventListener);
-	}
-	removeListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void {
-		if (callback) this.removeEventListener('change', callback as unknown as EventListener);
-	}
-}
-
-// Register cleanup before setup. Each resource is drained before the next one is removed.
 test.after(async () => {
 	try {
-		// A timed-out hook does not cancel Vite: drain it before destroying its resources.
 		if (setupWork) await setupWork.catch(() => {});
 	} finally {
-		try {
-			if (dom) {
-				const current = dom;
-				dom = null;
-				current.window.close();
-			}
-		} finally {
-			try {
-				restoreGlobals();
-			} finally {
-				if (tempDir) {
-					const directory = tempDir;
-					tempDir = null;
-					fs.rmSync(directory, { recursive: true, force: true });
-				}
-			}
-		}
+		harness?.dispose();
+		harness = null;
+		dom = null;
 	}
 });
 
-// Keep the client build and host-module imports inside a bounded test hook.
 test.before(async () => {
 	console.error = (...arguments_: unknown[]) => {
 		clientRuntimeErrorCount++;
 		originalConsoleError.apply(console, arguments_);
 	};
 	setupWork = (async () => {
-	tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'svelte-app-lifecycle-'));
-	const entryFile = path.join(tempDir, 'entry.js');
-	fs.writeFileSync(
-		entryFile,
-		`import { mount, unmount, flushSync, tick } from 'svelte';
-import App from '${appPath}';
-import WorkspaceFilesPanel from '${workspaceFilesPanelPath}';
-export { mount, unmount, flushSync, tick, App, WorkspaceFilesPanel };
-`
-	);
-
-	await build({
-		configFile: false,
-		worker: { format: 'es' },
-		root: frontendRoot,
-		plugins: [svelte()],
-		resolve: {
-			dedupe: ['svelte'],
-			conditions: ['browser', 'default']
-		},
-		build: {
-			write: true,
-			outDir: tempDir,
-			emptyOutDir: false,
-			lib: {
-				entry: entryFile,
-				formats: ['es'],
-				fileName: () => 'app-client.mjs'
-			},
-			sourcemap: false,
-			minify: false
-		},
-		logLevel: 'silent'
-	});
-
-	const jsdom = new JSDOM(
-		'<!DOCTYPE html><html lang="fr" data-theme="dark"><body><div id="app"></div></body></html>',
-		{ url: 'https://modutex.test', pretendToBeVisual: true }
-	);
-	dom = jsdom;
-	const win: DOMWindow = jsdom.window;
-	// JSDOM has no layout engine. Supply only its missing platform APIs;
-	// geometry and rendering acceptance run separately in actual Chromium.
-	Object.defineProperty(win.Range.prototype, 'getClientRects', { value: () => [] });
-	Object.defineProperty(win.Range.prototype, 'getBoundingClientRect', { value: () => new win.DOMRect() });
-	win.matchMedia = (query: string): MediaQueryList =>
-		new JSDOMMediaQueryList(query, query === '(min-width: 961px)');
-
-	const explicitDomKeys = [
-		'window', 'Window', 'document', 'navigator', 'location', 'Node', 'Element', 'HTMLElement',
-		'HTMLMediaElement', 'Document', 'DocumentFragment', 'Text', 'Comment', 'CharacterData', 'Attr',
-		'HTMLInputElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLButtonElement', 'HTMLAnchorElement',
-		'HTMLDivElement', 'HTMLParagraphElement', 'HTMLHeadingElement', 'HTMLFormElement', 'HTMLTextAreaElement',
-		'HTMLSpanElement', 'HTMLPreElement', 'HTMLDetailsElement', 'HTMLSummaryElement', 'HTMLUListElement',
-		'HTMLLIElement', 'HTMLCanvasElement', 'HTMLTemplateElement', 'HTMLStyleElement', 'HTMLLinkElement',
-		'Event', 'EventTarget', 'CustomEvent', 'KeyboardEvent', 'MouseEvent', 'InputEvent', 'StorageEvent',
-		'BeforeUnloadEvent', 'HashChangeEvent', 'UIEvent', 'MutationObserver', 'Range', 'DOMRect', 'Selection',
-		'NodeFilter', 'getComputedStyle', 'Storage'
-	] as const;
-
-	for (const key of explicitDomKeys) {
-		previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		if (key in win) {
-			const value = win[key as keyof DOMWindow];
-			Object.defineProperty(globalThis, key, {
-				value: key === 'getComputedStyle' && typeof value === 'function' ? value.bind(win) : value,
-				writable: true,
-				configurable: true
-			});
-		}
-	}
-
-	previousDescriptors.set('requestAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame'));
-	Object.defineProperty(globalThis, 'requestAnimationFrame', {
-		value: win.requestAnimationFrame.bind(win),
-		writable: true,
-		configurable: true
-	});
-
-	previousDescriptors.set('cancelAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame'));
-	Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-		value: win.cancelAnimationFrame.bind(win),
-		writable: true,
-		configurable: true
-	});
-
-	class ObserverStub {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	}
-	for (const key of ['ResizeObserver', 'IntersectionObserver']) {
-		previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { value: ObserverStub, writable: true, configurable: true });
-		Object.defineProperty(win, key, { value: ObserverStub, configurable: true });
-	}
-
-	const bundleUrl = pathToFileURL(path.join(tempDir, 'app-client.mjs')).href;
-	const client = (await import(bundleUrl)) as ClientModule;
-	mount = client.mount;
-	unmount = client.unmount;
-	flushSync = client.flushSync;
-	tick = client.tick;
-	App = client.App;
-	WorkspaceFilesPanel = client.WorkspaceFilesPanel;
+		harness = await createSvelteClientHarness<{ App: unknown; WorkspaceFilesPanel: unknown }>({
+			prefix: 'svelte-app-lifecycle-',
+			bundleName: 'app-client.mjs',
+			workerFormat: 'es',
+			emitCss: true,
+			html: '<!DOCTYPE html><html lang="fr" data-theme="dark"><body><div id="app"></div></body></html>',
+			url: 'https://modutex.test',
+			pretendToBeVisual: true,
+			entrySource: () => `import { mount, unmount, flushSync, tick } from 'svelte';
+import App from ${JSON.stringify(appPath)};
+import WorkspaceFilesPanel from ${JSON.stringify(workspaceFilesPanelPath)};
+export { mount, unmount, flushSync, tick, App, WorkspaceFilesPanel };\n`,
+			setupDom: (d, prev) => installWorkbenchDomShims(d.window, prev)
+		});
+		dom = harness.dom;
+		const client = harness.client as ClientModule;
+		mount = client.mount;
+		unmount = client.unmount;
+		flushSync = client.flushSync;
+		tick = client.tick;
+		App = client.App;
+		WorkspaceFilesPanel = client.WorkspaceFilesPanel;
 	})();
 	await setupWork;
 }, { timeout: 180_000 });

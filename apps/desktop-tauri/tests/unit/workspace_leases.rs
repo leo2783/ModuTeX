@@ -1,31 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use std::{fs, path::PathBuf, sync::mpsc, sync::Barrier, thread};
-use uuid::Uuid;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("modutex-leases-{tag}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn owner(label: &str) -> OwnerId {
-    OwnerId::from_label(label).expect("owner")
-}
+use crate::test_support::{owner, TempTestDir as TempDir};
+use std::{sync::mpsc, sync::Barrier, thread};
 
 fn ws(id: &str) -> WorkspaceId {
     WorkspaceId::parse(id).expect("ws")

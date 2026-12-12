@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SourceDocument } from '../../src/features/document-core/core.ts';
+import { SourceDocument, parseSource } from '../../src/features/document-core/core.ts';
 import { ParserClient, type ParserTransport } from '../../src/features/parser/client.ts';
 import { ParserEngine, type ParserRequest } from '../../src/features/parser/engine.ts';
 
@@ -19,7 +19,7 @@ test('parser schedules the latest projection immediately after real engine patch
 	const acknowledge = () => {
 		const request = requests.shift();
 		assert.ok(request);
-		transport.onmessage?.({ data: engine.handle(request) } as MessageEvent);
+		transport.onmessage?.(new MessageEvent('message', { data: engine.handle(request) }));
 		return request.kind;
 	};
 	try {
@@ -41,4 +41,24 @@ test('parser schedules the latest projection immediately after real engine patch
 		assert.equal(requests.length, 0);
 	} finally { client.dispose(); }
 	assert.equal(terminated, true);
+});
+
+test('a rejected patch leaves the last accepted document and version available for parsing', () => {
+	const bytes = new TextEncoder().encode('Alpha');
+	for (const version of [0, 1, 255, 65536, 2 ** 32]) {
+		for (const insert of ['', 'x', '𠀀', '\r\n']) {
+			const documentId = 'worker-version';
+			const source = SourceDocument.openAt(bytes, documentId, version);
+			const engine = new ParserEngine();
+			assert.equal(engine.handle({ kind: 'reset', seq: 1, documentId, version, bytes }).kind, 'ack');
+			const patches = [{ from: 0, to: 0, insert }];
+			const next = source.apply({ expectedVersion: version, patches }).document;
+			const patch = { kind: 'patch', seq: 2, documentId, expectedVersion: version, patches } as const;
+			assert.equal(engine.handle({ ...patch, version: next.version + 1 }).kind, 'error');
+			const parse = (seq: number, version: number) => engine.handle({ kind: 'parse', seq, documentId, version });
+			assert.deepEqual(parse(3, version), { kind: 'projection', seq: 3, projection: parseSource(source) });
+			assert.equal(engine.handle({ ...patch, seq: 4, version: next.version }).kind, 'ack');
+			assert.deepEqual(parse(5, next.version), { kind: 'projection', seq: 5, projection: parseSource(next) });
+		}
+	}
 });

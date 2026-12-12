@@ -1,17 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
-	JSDOM: new (html: string, options?: { url?: string; pretendToBeVisual?: boolean }) => {
-		window: Window & typeof globalThis & { close(): void };
-	};
-};
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { boundedWait, createTablePanelHarness, JSDOM, type DOMWindow, type SvelteClientHarness } from '../helpers/svelte-client-harness.ts';
 import { SourceDocument, parseSource } from '../../src/features/document-core/core.ts';
 import {
 	createTable,
@@ -30,125 +19,8 @@ import {
 	historyTransaction
 } from '../../src/features/source-editor/state.ts';
 
-const dom = new JSDOM('<!doctype html><html><body><div id="mount-root"></div></body></html>', {
-	url: 'https://modutex.test',
-	pretendToBeVisual: true
-});
-
-if (!dom.window.Element.prototype.setPointerCapture) {
-	dom.window.Element.prototype.setPointerCapture = () => {};
-	dom.window.Element.prototype.releasePointerCapture = () => {};
-	dom.window.Element.prototype.hasPointerCapture = () => false;
-}
-dom.window.confirm = () => true;
-
-const previousDescriptors = new Map<string, PropertyDescriptor | undefined>();
-
-function installPlatformGlobals() {
-	const win = dom.window as unknown as Record<string, unknown>;
-	const globals = [
-		'window',
-		'document',
-		'navigator',
-		'location',
-		'MutationObserver',
-		'Node',
-		'Element',
-		'HTMLElement',
-		'HTMLButtonElement',
-		'HTMLInputElement',
-		'HTMLSelectElement',
-		'HTMLTableElement',
-		'Text',
-		'Comment',
-		'Document',
-		'DocumentFragment',
-		'EventTarget',
-		'Event',
-		'CustomEvent',
-		'MouseEvent',
-		'KeyboardEvent',
-		'FocusEvent',
-		'HTMLDivElement',
-		'HTMLFieldSetElement',
-		'HTMLHeadingElement',
-		'HTMLLabelElement',
-		'HTMLOptionElement',
-		'HTMLParagraphElement',
-		'HTMLMediaElement',
-		'HTMLAudioElement',
-		'HTMLVideoElement',
-		'getComputedStyle',
-		'requestAnimationFrame',
-		'cancelAnimationFrame',
-		'HTMLTableSectionElement',
-		'HTMLTableRowElement',
-		'HTMLTableCellElement',
-		'HTMLTableColElement'
-	];
-
-	for (const key of globals) {
-		if (!previousDescriptors.has(key)) {
-			previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		}
-		const value =
-			key === 'getComputedStyle'
-				? dom.window.getComputedStyle.bind(dom.window)
-				: win[key];
-		Object.defineProperty(globalThis, key, {
-			configurable: true,
-			writable: true,
-			value
-		});
-	}
-
-	if (!previousDescriptors.has('PointerEvent')) {
-		previousDescriptors.set('PointerEvent', Object.getOwnPropertyDescriptor(globalThis, 'PointerEvent'));
-	}
-	Object.defineProperty(globalThis, 'PointerEvent', {
-		configurable: true,
-		writable: true,
-		value:
-			dom.window.PointerEvent ??
-			class PointerEvent extends (dom.window.MouseEvent as unknown as typeof MouseEvent) {
-				readonly pointerId: number;
-				constructor(type: string, dict: { pointerId?: number } & MouseEventInit = {}) {
-					super(type, dict);
-					this.pointerId = dict.pointerId ?? 0;
-				}
-			}
-	});
-}
-
-function restorePlatformGlobals() {
-	for (const [key, descriptor] of previousDescriptors) {
-		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-		else Reflect.deleteProperty(globalThis, key);
-	}
-	previousDescriptors.clear();
-}
-
-const tablePanelFile = fileURLToPath(new URL('../../src/features/tables/TablePanel.svelte', import.meta.url));
-const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
-let bundleDirectory: string | null = null;
-
-function cleanupBundleDirectory() {
-	const directory = bundleDirectory;
-	bundleDirectory = null;
-	if (directory) fs.rmSync(directory, { recursive: true, force: true });
-}
-
-after(async () => {
-	try { restorePlatformGlobals(); }
-	finally {
-		try { dom.window.close(); }
-		finally {
-			try { cleanupBundleDirectory(); }
-			finally { compiledHarnessPromise = null; }
-		}
-	}
-});
-
+let sharedHarness: SvelteClientHarness<{ TablePanelHarness: any }> | null = null;
+let dom!: { window: DOMWindow };
 let compiledHarnessPromise: Promise<{
 	TablePanelHarness: any;
 	mount: (component: any, options: { target: Element; props?: any }) => any;
@@ -157,130 +29,47 @@ let compiledHarnessPromise: Promise<{
 	tick: () => Promise<void>;
 }> | null = null;
 
-function boundedWait<T>(label: string, promise: Promise<T>, timeoutMs = 5_000): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_resolve, reject) => {
-		timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-	});
-	return Promise.race([promise, timeout]).finally(() => {
-		if (timer !== undefined) clearTimeout(timer);
-	});
-}
+after(() => {
+	sharedHarness?.dispose();
+	sharedHarness = null;
+	compiledHarnessPromise = null;
+});
 
 async function compileClientHarness() {
-	installPlatformGlobals();
-
-	try {
-		const normalizedTablePanel = tablePanelFile.replace(/\\/g, '/');
-		const sourceFile = fileURLToPath(new URL('../../src/features/tables/source.ts', import.meta.url)).replace(/\\/g, '/');
-		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'table-panel-client-'));
-		bundleDirectory = directory;
-		const harnessFile = path.join(directory, 'TablePanelHarness.svelte');
-		const entryFile = path.join(directory, 'entry.js');
-		const bundleFile = path.join(directory, 'table-panel-client.mjs');
-
-		fs.writeFileSync(harnessFile, `<script lang="ts">
-	import TablePanel from ${JSON.stringify(normalizedTablePanel)};
-	import type { TableDraft } from ${JSON.stringify(sourceFile)};
-	type Locale = 'zh-Hant' | 'en';
-	type PanelProps = {
-		active: boolean;
-		locked?: boolean;
-		initialDraft?: TableDraft | null;
-		sessionKey?: string;
-		editing?: boolean;
-		locale?: Locale;
-		onInsert: (source: string, booktabs?: boolean) => void;
-		onClose: () => void;
-	};
-	type PanelController = { setProps: (next: Partial<PanelProps>) => void };
-	let {
-		active: initialActive = true,
-		locked: initialLocked = false,
-		initialDraft: initialTableDraft = null,
-		sessionKey: initialSessionKey = 'insert',
-		editing: initialEditing = false,
-		locale: initialLocale = 'zh-Hant',
-		onInsert,
-		onClose,
-		onController
-	} = $props<PanelProps & { onController: (controller: PanelController) => void }>();
-	let active = $state(initialActive);
-	let locked = $state(initialLocked);
-	let initialDraft = $state<TableDraft | null>(initialTableDraft);
-	let sessionKey = $state(initialSessionKey);
-	let editing = $state(initialEditing);
-	let locale = $state<Locale>(initialLocale);
-	let insertHandler = $state(onInsert);
-	let closeHandler = $state(onClose);
-	onController({
-		setProps(next) {
-			if (next.active !== undefined) active = next.active;
-			if (next.locked !== undefined) locked = next.locked;
-			if ('initialDraft' in next) initialDraft = next.initialDraft ?? null;
-			if (next.sessionKey !== undefined) sessionKey = next.sessionKey;
-			if (next.editing !== undefined) editing = next.editing;
-			if (next.locale !== undefined) locale = next.locale;
-			if (next.onInsert !== undefined) insertHandler = next.onInsert;
-			if (next.onClose !== undefined) closeHandler = next.onClose;
-		}
-	});
-</script>
-
-<TablePanel
-	{active}
-	{locked}
-	{initialDraft}
-	{sessionKey}
-	{editing}
-	{locale}
-	onInsert={insertHandler}
-	onClose={closeHandler}
-/>
-`);
-		fs.writeFileSync(entryFile, [
-			`import { mount, unmount, flushSync, tick } from 'svelte';`,
-			`import TablePanelHarness from ${JSON.stringify(harnessFile.replace(/\\/g, '/'))};`,
-			'export { mount, unmount, flushSync, tick, TablePanelHarness };'
-		].join('\n'));
-
-		await boundedWait('Vite client bundle build', build({
-			root: projectRoot,
-			configFile: false,
-			plugins: [svelte({ emitCss: false })],
-			build: {
-				write: true,
-				outDir: directory,
-				emptyOutDir: false,
-				lib: {
-					entry: entryFile,
-					formats: ['es'],
-					fileName: () => 'table-panel-client.mjs'
-				},
-				rollupOptions: {
-					external: []
+	sharedHarness = (await boundedWait(
+		'Vite client bundle harness',
+		createTablePanelHarness({
+			prefix: 'table-panel-client-',
+			bundleName: 'table-panel-client.mjs',
+			html: '<!doctype html><html><body><div id="mount-root"></div></body></html>',
+			pretendToBeVisual: true,
+			setupDom: (d, prev) => {
+				if (!d.window.Element.prototype.setPointerCapture) {
+					d.window.Element.prototype.setPointerCapture = () => {};
+					d.window.Element.prototype.releasePointerCapture = () => {};
+					d.window.Element.prototype.hasPointerCapture = () => false;
 				}
-			},
-			resolve: {
-				dedupe: ['svelte'],
-				conditions: ['browser', 'default']
-			},
-			logLevel: 'silent'
-		}), 120_000);
-		if (!fs.existsSync(bundleFile)) throw new Error('Vite build did not emit the client bundle');
-
-		return await boundedWait('Vite client bundle import', import(pathToFileURL(bundleFile).href), 30_000) as {
-			TablePanelHarness: any;
-			mount: (component: any, options: { target: Element; props?: any }) => any;
-			unmount: (component: any) => Promise<void>;
-			flushSync: () => void;
-			tick: () => Promise<void>;
-		};
-	} catch (error) {
-		try { cleanupBundleDirectory(); }
-		finally { restorePlatformGlobals(); }
-		throw error;
-	}
+				d.window.confirm = () => true;
+				if (!d.window.PointerEvent) {
+					prev.set('PointerEvent', Object.getOwnPropertyDescriptor(globalThis, 'PointerEvent'));
+					Object.defineProperty(globalThis, 'PointerEvent', {
+						configurable: true,
+						writable: true,
+						value: class PointerEvent extends (d.window.MouseEvent as unknown as typeof MouseEvent) {
+							readonly pointerId: number;
+							constructor(type: string, dict: { pointerId?: number } & MouseEventInit = {}) {
+								super(type, dict);
+								this.pointerId = dict.pointerId ?? 0;
+							}
+						}
+					});
+				}
+			}
+		}),
+		120_000
+	)) as SvelteClientHarness<{ TablePanelHarness: any }>;
+	dom = sharedHarness.dom;
+	return sharedHarness.client as any;
 }
 
 function getCompiledHarness() {

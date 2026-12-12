@@ -55,15 +55,15 @@ pub(crate) struct CompileOverlay {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CompileSourceFile {
+pub(super) struct CompileSourceFile<'a> {
     pub(super) path: RelativePath,
-    pub(super) bytes: Vec<u8>,
+    pub(super) bytes: &'a [u8],
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CompileSourceSnapshot {
+pub(super) struct CompileSourceSnapshot<'a> {
     pub(super) entries: Vec<FileEntry>,
-    pub(super) files: Vec<CompileSourceFile>,
+    pub(super) files: Vec<CompileSourceFile<'a>>,
 }
 
 pub(super) struct CompileLayout {
@@ -189,32 +189,41 @@ pub(super) fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
 
 pub(super) fn stage_snapshot(
     input_root: &Path,
-    snapshot: &CompileSourceSnapshot,
+    snapshot: &CompileSourceSnapshot<'_>,
 ) -> Result<(), io::Error> {
+    let mut verified_dirs = HashSet::new();
+    verified_dirs.insert(input_root.to_path_buf());
     for entry in &snapshot.entries {
         if entry.kind == FileKind::Directory {
-            create_relative_directory(input_root, entry.path.as_str())?;
+            create_directory_chain_cached(
+                input_root,
+                &relative_join(input_root, entry.path.as_str()),
+                &mut verified_dirs,
+            )?;
         }
     }
     for file in &snapshot.files {
         let destination = relative_join(input_root, file.path.as_str());
         if let Some(parent) = destination.parent() {
-            create_directory_chain(input_root, parent)?;
+            create_directory_chain_cached(input_root, parent, &mut verified_dirs)?;
         }
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&destination)?;
-        output.write_all(&file.bytes)?;
+        output.write_all(file.bytes)?;
     }
     Ok(())
 }
 
-pub(super) fn create_relative_directory(root: &Path, relative: &str) -> Result<(), io::Error> {
-    create_directory_chain(root, &relative_join(root, relative))
-}
-
-pub(super) fn create_directory_chain(root: &Path, directory: &Path) -> Result<(), io::Error> {
+pub(super) fn create_directory_chain_cached(
+    root: &Path,
+    directory: &Path,
+    verified_dirs: &mut HashSet<PathBuf>,
+) -> Result<(), io::Error> {
+    if verified_dirs.contains(directory) {
+        return Ok(());
+    }
     let relative = directory.strip_prefix(root).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -230,6 +239,9 @@ pub(super) fn create_directory_chain(root: &Path, directory: &Path) -> Result<()
             ));
         };
         current.push(segment);
+        if verified_dirs.contains(&current) {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(metadata)
                 if !crate::platform::file_identity::is_symlink_or_reparse(&metadata)
@@ -254,6 +266,7 @@ pub(super) fn create_directory_chain(root: &Path, directory: &Path) -> Result<()
             }
             Err(error) => return Err(error),
         }
+        verified_dirs.insert(current.clone());
     }
     Ok(())
 }
@@ -281,7 +294,8 @@ pub(super) fn snapshot_matches_ticket(
     let Some(ticket) = ticket_guard.as_ref() else {
         return false;
     };
-    entry.bytes == ticket.entry_snapshot() && entry.revision == control.identity.saved_revision
+    entry.bytes.as_slice() == ticket.entry_snapshot()
+        && entry.revision == control.identity.saved_revision
 }
 
 pub(super) fn validate_overlay(
@@ -376,11 +390,11 @@ pub(super) fn valid_compile_overlay_path(path: &RelativePath) -> bool {
     })
 }
 
-pub(super) fn apply_overlay(
-    disk: &CompileInputSnapshot,
+pub(super) fn apply_overlay<'a>(
+    disk: &'a CompileInputSnapshot,
     request: &CompileRequest,
-    overlay: &CompileOverlay,
-) -> Result<CompileSourceSnapshot, CompileServiceError> {
+    overlay: &'a CompileOverlay,
+) -> Result<CompileSourceSnapshot<'a>, CompileServiceError> {
     validate_overlay(request, overlay)?;
     let mut entries = disk.entries.clone();
     let mut files = disk
@@ -388,7 +402,7 @@ pub(super) fn apply_overlay(
         .iter()
         .map(|file| CompileSourceFile {
             path: file.path.clone(),
-            bytes: file.bytes.clone(),
+            bytes: &file.bytes,
         })
         .collect::<Vec<_>>();
     let mut file_indexes = files
@@ -396,13 +410,16 @@ pub(super) fn apply_overlay(
         .enumerate()
         .map(|(index, file)| (file.path.clone(), index))
         .collect::<HashMap<_, _>>();
-    let mut replacements: Vec<(&RelativePath, &[u8])> = Vec::new();
-    if let Some(entry) = &overlay.entry {
-        replacements.push((&request.entry_path, &entry.bytes));
-    }
-    for file in &overlay.files {
-        replacements.push((&file.path, &file.bytes));
-    }
+    let replacements = overlay
+        .entry
+        .iter()
+        .map(|entry| (&request.entry_path, entry.bytes.as_slice()))
+        .chain(
+            overlay
+                .files
+                .iter()
+                .map(|file| (&file.path, file.bytes.as_slice())),
+        );
     for (path, bytes) in replacements {
         let kind = entries
             .iter()
@@ -420,7 +437,7 @@ pub(super) fn apply_overlay(
                         "compile overlay file is absent from the pinned snapshot",
                     ));
                 };
-                files[index].bytes = bytes.to_vec();
+                files[index].bytes = bytes;
             }
             None => {
                 if path == &request.entry_path {
@@ -459,7 +476,7 @@ pub(super) fn apply_overlay(
                 });
                 files.push(CompileSourceFile {
                     path: path.clone(),
-                    bytes: bytes.to_vec(),
+                    bytes,
                 });
             }
         }
@@ -525,11 +542,11 @@ pub(super) fn read_compile_synctex<'a>(
     synctex_artifact::normalize_gzip(&bytes, input_root, snapshot_paths, entry_path)
 }
 
-pub(super) fn configured_compile_outputs(
+pub(super) fn configured_compile_outputs<'a>(
     config: &CompileWorkspaceConfig,
     request: &CompileRequest,
-    result: &CompileResult,
-) -> Result<Vec<CompileOutputFile>, CompileServiceError> {
+    result: &'a CompileResult,
+) -> Result<Vec<CompileOutputFile<'a>>, CompileServiceError> {
     let CompileResult::Success { pdf, log, .. } = result else {
         return Ok(Vec::new());
     };
@@ -552,7 +569,7 @@ pub(super) fn configured_compile_outputs(
     if let Some(path) = pdf_path {
         outputs.push(CompileOutputFile {
             path,
-            bytes: pdf.clone(),
+            bytes: pdf,
             kind: CompileOutputKind::Pdf,
         });
     }
@@ -565,7 +582,7 @@ pub(super) fn configured_compile_outputs(
         }
         outputs.push(CompileOutputFile {
             path,
-            bytes: bytes.to_vec(),
+            bytes,
             kind: CompileOutputKind::Log,
         });
     }

@@ -1,3 +1,24 @@
+<script module lang="ts">
+	let pdfjsModulePromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+	function loadPdfJs(): Promise<typeof import('pdfjs-dist')> {
+		pdfjsModulePromise ??= import('pdfjs-dist').catch((error) => {
+			pdfjsModulePromise = null;
+			throw error;
+		});
+		return pdfjsModulePromise;
+	}
+
+	function samePdfBytes(left: Uint8Array, right: Uint8Array): boolean {
+		if (left === right) return true;
+		if (left.byteLength !== right.byteLength) return false;
+		for (let index = 0; index < left.byteLength; index++) {
+			if (left[index] !== right[index]) return false;
+		}
+		return true;
+	}
+</script>
+
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
@@ -276,6 +297,34 @@
 		};
 		pause = () => { cancelAnimationFrame(resizeFrame); currentViewport = undefined; queue.pause(); };
 		replaceBytes = (nextBytes, obsoleteRevealId) => {
+			if (obsoleteRevealId !== undefined &&
+				(lastHandledRevealId === undefined || obsoleteRevealId > lastHandledRevealId)) {
+				lastHandledRevealId = obsoleteRevealId;
+			}
+			if (document && documentBytes && samePdfBytes(documentBytes, nextBytes) &&
+				!busy && displayedPage >= 1 && displayedRenderId === requestedRenderId) {
+				activeBytes = nextBytes;
+				documentBytes = nextBytes;
+				onPageCount(count);
+				const req = reveal;
+				const requestId = revealRequestId(req);
+				if (req && requestId !== undefined && typeof req.page === 'number' && Number.isSafeInteger(req.page)) {
+					if (lastHandledRevealId === undefined || requestId > lastHandledRevealId) {
+						if (req.page >= 1 && req.page <= count) {
+							if (pageNumber !== req.page) {
+								pageNumber = req.page;
+								schedule?.();
+								return;
+							}
+						} else {
+							lastHandledRevealId = requestId;
+						}
+					}
+				}
+				tryReveal();
+				onRendered?.();
+				return;
+			}
 			const generation = ++loadGeneration;
 			activeBytes = nextBytes;
 			const oldLoading = loading;
@@ -287,14 +336,10 @@
 			busy = true;
 			count = 0;
 			currentViewport = undefined;
-			if (obsoleteRevealId !== undefined &&
-				(lastHandledRevealId === undefined || obsoleteRevealId > lastHandledRevealId)) {
-				lastHandledRevealId = obsoleteRevealId;
-			}
 			if (oldLoading) void oldLoading.destroy().catch(() => {});
 			const isCurrentLoad = () => !disposed && generation === loadGeneration &&
 				activeBytes === nextBytes && bytes === nextBytes;
-			void import('pdfjs-dist').then(async ({ getDocument, GlobalWorkerOptions }) => {
+			void loadPdfJs().then(async ({ getDocument, GlobalWorkerOptions }) => {
 				if (!isCurrentLoad()) return;
 				GlobalWorkerOptions.workerSrc = workerUrl;
 				const task = getDocument({ data: new Uint8Array(nextBytes), enableXfa: false, stopAtErrors: true,

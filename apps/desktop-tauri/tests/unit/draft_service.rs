@@ -87,52 +87,32 @@ fn validates_geometry_pages_and_entry_paths() {
 }
 
 #[test]
-fn replaces_source_range_and_rejects_invalid_utf8_or_bounds() {
-    let original = "Hello \\textbf{world}!\n".as_bytes();
-    let updated = replace_source_range(
-        original,
-        DraftSourceRange {
-            start_byte: 6,
-            end_byte: 20,
-        },
-        "\\emph{ModuTeX}",
-    )
-    .unwrap();
-    assert_eq!(
-        std::str::from_utf8(&updated).unwrap(),
-        "Hello \\emph{ModuTeX}!\n"
-    );
-
-    // Inverted range
-    assert_eq!(
-        replace_source_range(
-            original,
-            DraftSourceRange {
-                start_byte: 10,
-                end_byte: 5,
-            },
-            "x",
-        )
-        .unwrap_err()
-        .code,
-        DraftErrorCode::InputTooLarge
-    );
-
-    // Splitting multi-byte UTF-8 character
-    let multibyte = "測試文本".as_bytes();
-    assert_eq!(
-        replace_source_range(
-            multibyte,
-            DraftSourceRange {
-                start_byte: 1,
-                end_byte: 3,
-            },
-            "A",
-        )
-        .unwrap_err()
-        .code,
-        DraftErrorCode::InvalidRequest
-    );
+fn paragraph_replacements_preserve_all_bytes_outside_valid_ranges() {
+    for original in ["", "Hello \\textbf{world}!\n", "e\u{301}測試𠀀\r\n"] {
+        for start in 0..=original.len() + 1 {
+            for end in 0..=original.len() + 1 {
+                for replacement in ["", "A", "\\emph{ModuTeX}", "雪𠀀"] {
+                    let range = DraftSourceRange {
+                        start_byte: start as u32,
+                        end_byte: end as u32,
+                    };
+                    let result = replace_source_range(original.as_bytes(), range, replacement);
+                    if start > end {
+                        assert_eq!(result.unwrap_err().code, DraftErrorCode::InputTooLarge);
+                    } else if let (Some(prefix), Some(suffix)) =
+                        (original.get(..start), original.get(end..))
+                    {
+                        assert_eq!(
+                            result.unwrap(),
+                            [prefix, replacement, suffix].concat().as_bytes()
+                        );
+                    } else {
+                        assert_eq!(result.unwrap_err().code, DraftErrorCode::InvalidRequest);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

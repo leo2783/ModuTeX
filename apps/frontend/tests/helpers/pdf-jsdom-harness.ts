@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { installNativeCanvasBridge, type NativeCanvasFactory } from './native-canvas-bridge.ts';
+import { restoreGlobals } from './restore-globals.ts';
+import { FRONTEND_ROOT, installMatchMediaShim, toPosixPath } from './svelte-client-harness.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -324,22 +331,7 @@ export function setupPdfJsdomEnvironment(url = 'https://pdf-view.test'): {
 		}
 	}
 
-	class JSDOMMediaQueryList extends EventTarget implements MediaQueryList {
-		readonly media: string;
-		readonly matches = false;
-		onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null = null;
-		constructor(query: string) {
-			super();
-			this.media = query;
-		}
-		addListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void {
-			if (callback) this.addEventListener('change', callback as unknown as EventListener);
-		}
-		removeListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void {
-			if (callback) this.removeEventListener('change', callback as unknown as EventListener);
-		}
-	}
-	win.matchMedia = (query: string): MediaQueryList => new JSDOMMediaQueryList(query);
+	installMatchMediaShim(win);
 
 	const nativeCanvas = require('@napi-rs/canvas') as Record<string, unknown> & NativeCanvasFactory;
 	const canvasBridge = installNativeCanvasBridge(win, nativeCanvas);
@@ -397,17 +389,158 @@ export function setupPdfJsdomEnvironment(url = 'https://pdf-view.test'): {
 			try {
 				dom.window.close();
 			} finally {
-				for (const [key, descriptor] of previousDescriptors) {
-					if (descriptor === undefined) {
-						if (!Reflect.deleteProperty(globalThis, key)) {
-							throw new Error(`Could not restore global ${key}`);
-						}
-					} else {
-						Object.defineProperty(globalThis, key, descriptor);
-					}
-				}
-				previousDescriptors.clear();
+				restoreGlobals(previousDescriptors);
 			}
 		}
 	};
+}
+
+export type MountedPdfView = { setActive(value: boolean): void; setBytes(value: Uint8Array): void };
+
+export type PdfViewHarnessApi = {
+	mount: {
+		(component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }): MountedPdfView;
+		(component: unknown, options: { target: HTMLElement }): unknown;
+	};
+	unmount: (instance: unknown) => Promise<void>;
+	flushSync: (fn?: () => void) => void;
+	tick: () => Promise<void>;
+	PdfViewHarness: unknown;
+	App?: unknown;
+	createProbeTask(bytes: Uint8Array): PublicLoadingTask;
+};
+
+export async function createPdfViewHarness(options: {
+	prefix: string;
+	url: string;
+	includeApp?: boolean;
+	keyedBytes?: boolean;
+	probeRenderPrototype?: boolean;
+}): Promise<{
+	dom: { window: DOMWindow };
+	win: DOMWindow;
+	canvasBridge: ReturnType<typeof installNativeCanvasBridge>;
+	api: PdfViewHarnessApi;
+	taskPrototype: object;
+	renderPrototype: object | null;
+	waitUntil: (predicate: () => boolean, description: string, timeoutMs?: number) => Promise<void>;
+	dispose: () => void;
+}> {
+	const pdfViewPath = toPosixPath(new URL('../../src/features/pdf/PdfView.svelte', import.meta.url));
+	const appPath = toPosixPath(new URL('../../src/App.svelte', import.meta.url));
+	const buildDir = fs.mkdtempSync(path.join(FRONTEND_ROOT, options.prefix));
+	const harnessPath = path.join(buildDir, 'PdfViewHarness.svelte');
+	const entryFile = path.join(buildDir, 'entry.js');
+	const harnessImportPath = toPosixPath(harnessPath);
+
+	const bodyTag = options.keyedBytes
+		? `{#key bytes}\n<PdfView {bytes} {active} locale="en" {onError} {onPageCount} />\n{/key}`
+		: `<PdfView {bytes} {active} locale="en" {onError} {onPageCount} />`;
+	fs.writeFileSync(
+		harnessPath,
+		`<script lang="ts">
+	import PdfView from '${pdfViewPath}';
+	let { bytes: initialBytes, active: initiallyActive = true, onError, onPageCount } = $props<{
+		bytes: Uint8Array; active?: boolean; onError: (message: string) => void; onPageCount: (count: number) => void;
+	}>();
+	let bytes = $state(initialBytes);
+	let active = $state(initiallyActive);
+	export function setActive(value: boolean) { active = value; }
+	export function setBytes(value: Uint8Array) { bytes = value; }
+</script>
+${bodyTag}\n`
+	);
+
+	const appImport = options.includeApp ? `import App from '${appPath}';\n` : '';
+	const appExport = options.includeApp ? ', App' : '';
+	fs.writeFileSync(
+		entryFile,
+		`import { mount, unmount, flushSync, tick } from 'svelte';
+import PdfViewHarness from '${harnessImportPath}';
+${appImport}import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
+export { mount, unmount, flushSync, tick, PdfViewHarness${appExport} };
+export function createProbeTask(bytes) {
+	GlobalWorkerOptions.workerSrc = workerUrl;
+	return getDocument({
+		data: new Uint8Array(bytes),
+		enableXfa: false,
+		stopAtErrors: true,
+		disableAutoFetch: true,
+		disableStream: true,
+		useSystemFonts: true,
+		maxImageSize: 16777216
+	});
+}\n`
+	);
+
+	let restoreJsdom: (() => void) | null = null;
+	const dispose = (): void => {
+		try {
+			restoreJsdom?.();
+		} finally {
+			restoreJsdom = null;
+			fs.rmSync(buildDir, { recursive: true, force: true });
+		}
+	};
+
+	try {
+		await build({
+			configFile: false,
+			...(options.includeApp ? { worker: { format: 'es' as const } } : {}),
+			root: FRONTEND_ROOT,
+			plugins: [svelte()],
+			resolve: { conditions: ['browser', 'default'] },
+			build: {
+				write: true,
+				outDir: buildDir,
+				emptyOutDir: false,
+				assetsInlineLimit: 16_777_216,
+				lib: { entry: entryFile, formats: ['es'], fileName: () => 'pdf-view-client.mjs' },
+				sourcemap: false,
+				minify: false
+			},
+			logLevel: 'silent'
+		});
+
+		const env = setupPdfJsdomEnvironment(options.url);
+		restoreJsdom = env.restore;
+		await import('pdfjs-dist/legacy/build/pdf.mjs');
+		const api = (await import(pathToFileURL(path.join(buildDir, 'pdf-view-client.mjs')).href)) as PdfViewHarnessApi;
+
+		const probe = api.createProbeTask(options.probeRenderPrototype ? threePages() : twoPages());
+		const taskPrototype = Object.getPrototypeOf(probe) as object;
+		let renderPrototype: object | null = null;
+		try {
+			const probeDocument = (await within(probe.promise, 'the real PDF.js probe document to load')) as {
+				getPage(pageNumber: number): Promise<{ cleanup(): unknown }>;
+			};
+			if (options.probeRenderPrototype) {
+				const probePage = await within(probeDocument.getPage(1), 'a real PDF.js page proxy');
+				renderPrototype = Object.getPrototypeOf(probePage) as object;
+				probePage.cleanup();
+			}
+		} finally {
+			await within(probe.destroy(), 'the real PDF.js probe task to be destroyed');
+		}
+		if (options.probeRenderPrototype) {
+			assert.ok(renderPrototype, 'a real PDF.js page proxy must expose its render prototype');
+		}
+
+		const waitUntil = async (predicate: () => boolean, description: string, timeoutMs = 15_000): Promise<void> => {
+			const deadline = Date.now() + timeoutMs;
+			while (!predicate()) {
+				api.flushSync();
+				if (predicate()) return;
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) throw new Error(`Timed out waiting for ${description}`);
+				await new Promise<void>((resolve) => setTimeout(resolve, Math.min(10, remaining)));
+			}
+		};
+
+		return { dom: env.dom, win: env.win, canvasBridge: env.canvasBridge, api, taskPrototype, renderPrototype, waitUntil, dispose };
+	} catch (error) {
+		dispose();
+		throw error;
+	}
 }

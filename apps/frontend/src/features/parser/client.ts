@@ -38,10 +38,11 @@ export class ParserClient {
 		// One in-flight request already provides backpressure; a second debounce
 		// needlessly leaves the visible editor waiting after each interaction.
 		this.parse = true;
+		if (this.reset) return; // The pending reset will send the latest document.
 		const units = patches?.reduce((sum, patch) => sum + patch.insert.length, 0) ?? 0;
 		if (!patches || patches.length > 256 || this.queue.length >= 64 || this.queuedUnits + units > 5 * 1024 * 1024) {
 			this.reset = true; this.queue = []; this.queuedUnits = 0;
-		} else if (!this.reset) {
+		} else {
 			this.queue.push({ kind: 'patch', seq: ++this.sequence, documentId: next.documentId,
 				expectedVersion: previous.version, version: next.version, patches });
 			this.queuedUnits += units;

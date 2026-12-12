@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
 import { TextSelection, NodeSelection, AllSelection } from 'prosemirror-state';
 import { SourceDocument, parseSource, type SourceSpan } from '../../src/features/document-core/core.ts';
 import { VisualEditor } from '../../src/features/visual-editor/view.ts';
@@ -9,18 +8,9 @@ import { equationSource, matrixSource } from '../../src/features/math/source.ts'
 import { createTable, tableSource } from '../../src/features/tables/source.ts';
 import { withPackage } from '../../src/features/tables/preamble.ts';
 import { sourceLimit } from '../../src/features/files/read.ts';
-const { JSDOM } = createRequire(import.meta.url)('jsdom');
+import { createVisualDom as domFixture } from '../helpers/visual-editor-harness.ts';
 const bytes = (text: string) => new TextEncoder().encode(text);
 function sourceSpan(source: SourceDocument, from: number, to = from): SourceSpan { return { documentId: source.documentId, version: source.version, from, to }; }
-function domFixture() {
-	const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', { pretendToBeVisual: true });
-	const saved = new Map<string, PropertyDescriptor | undefined>();
-	for (const key of ['window','document','navigator','MutationObserver','Node','HTMLElement','getComputedStyle']) {
-		saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key] });
-	}
-	return { target: dom.window.document.getElementById('target'), restore() { dom.window.close(); for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } } };
-}
 function textPosition(view: VisualEditor, needle: string) {
 	let position = -1;
 	view.view.state.doc.forEach((node, offset) => {

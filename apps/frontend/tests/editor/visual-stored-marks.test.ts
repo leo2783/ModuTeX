@@ -1,26 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
 import { TextSelection } from 'prosemirror-state';
 import { SourceDocument, parseSource } from '../../src/features/document-core/core.ts';
 import { VisualEditor } from '../../src/features/visual-editor/view.ts';
 import { projectVisual } from '../../src/features/visual-editor/schema.ts';
 import { createSourceState, historyTransaction, sourcePatchTransaction, sourceState } from '../../src/features/source-editor/state.ts';
+import { createVisualDom } from '../helpers/visual-editor-harness.ts';
 
-const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const bytes = (value: string) => new TextEncoder().encode(value);
 
 function makeHarness(sourceText: string) {
-	const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', { pretendToBeVisual: true });
-	const previous = new Map<string, PropertyDescriptor | undefined>();
-	for (const key of ['window', 'document', 'navigator', 'MutationObserver', 'Node', 'HTMLElement', 'KeyboardEvent', 'getComputedStyle']) {
-		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { configurable: true, writable: true,
-			value: key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key] });
-	}
+	const fixture = createVisualDom(undefined, ['KeyboardEvent']);
+	const { dom, target } = fixture;
 	const original = SourceDocument.open(bytes(sourceText));
 	let editor = createSourceState(original), readonly = false, rejected = 0, applyCalls = 0, staleNextApply = false;
-	const target = dom.window.document.getElementById('target') as HTMLElement;
 	let visual!: VisualEditor;
 	visual = new VisualEditor(target, 'stored-marks.tex', {
 		source: () => editor.field(sourceState).projection.document,
@@ -54,11 +47,7 @@ function makeHarness(sourceText: string) {
 		staleOnNextApply() { staleNextApply = true; },
 		dispose() {
 			visual.dispose();
-			dom.window.close();
-			for (const [key, descriptor] of previous) {
-				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-				else Reflect.deleteProperty(globalThis, key);
-			}
+			fixture.restore();
 		}
 	};
 }

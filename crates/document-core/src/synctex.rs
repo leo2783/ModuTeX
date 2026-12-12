@@ -220,9 +220,7 @@ impl SynctexIndex {
                 continue;
             };
             for index in line_records {
-                let Some(record) = self.records.get(*index) else {
-                    continue;
-                };
+                let record = &self.records[*index];
                 if best.is_none_or(|current| {
                     compare_forward(record, current, page_hint) == Ordering::Less
                 }) {
@@ -254,15 +252,8 @@ impl SynctexIndex {
         let mut best: Option<(&Record, f64)> = None;
 
         for index in page_records {
-            let Some(record) = self.records.get(*index) else {
-                continue;
-            };
-            if !matches!(self.source_paths.get(&record.tag), Some(Some(_))) {
-                continue;
-            }
-            let Some(distance) = distance_to_record(record, x, y) else {
-                continue;
-            };
+            let record = &self.records[*index];
+            let distance = distance_to_record(record, x, y);
             if best.is_none_or(|(current, current_distance)| {
                 compare_inverse(record, distance, current, current_distance) == Ordering::Less
             }) {
@@ -940,36 +931,12 @@ fn compare_forward(left: &Record, right: &Record, page_hint: Option<u32>) -> Ord
         .then_with(|| left.order.cmp(&right.order))
 }
 
-fn distance_to_record(record: &Record, x: f64, y: f64) -> Option<f64> {
+fn distance_to_record(record: &Record, x: f64, y: f64) -> f64 {
     let far_x = record.x + record.width;
     let far_y = record.y + record.height + record.depth;
-    if !far_x.is_finite() || !far_y.is_finite() {
-        return None;
-    }
-    let left = record.x.min(far_x);
-    let right = record.x.max(far_x);
-    let top = record.y.min(far_y);
-    let bottom = record.y.max(far_y);
-    let dx = if x < left {
-        left - x
-    } else if x > right {
-        x - right
-    } else {
-        0.0
-    };
-    let dy = if y < top {
-        top - y
-    } else if y > bottom {
-        y - bottom
-    } else {
-        0.0
-    };
-    let distance = dx.hypot(dy);
-    if distance.is_finite() {
-        Some(distance)
-    } else {
-        None
-    }
+    let nearest_x = x.clamp(record.x.min(far_x), record.x.max(far_x));
+    let nearest_y = y.clamp(record.y.min(far_y), record.y.max(far_y));
+    (x - nearest_x).hypot(y - nearest_y)
 }
 
 fn compare_inverse(

@@ -1,23 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 //! App-lifetime state for owner-scoped Draft runs and paragraph daemons.
 
-use std::sync::Arc;
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use tauri::Manager;
 
 use crate::{
     schemas::draft::{
-        DraftCompileRequest, DraftDocumentResult, DraftError, DraftParagraphRequest,
-        DraftSavePdfRequest, DraftWorkspaceRequest,
+        DraftCompileRequest, DraftDocumentResult, DraftError,
+        DraftParagraphRequest, DraftSavePdfRequest, DraftWorkspaceRequest,
     },
     schemas::protocol::{OwnerId, WriteReceipt},
     services::draft_service::{DraftDelivery, DraftService},
     services::filesystem::FilesystemService,
 };
 
+struct DraftBootstrap {
+    filesystem: Arc<FilesystemService>,
+    resource_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+struct DraftRuntime {
+    bootstrap: DraftBootstrap,
+    service: OnceLock<Result<DraftService, DraftError>>,
+}
+
 #[derive(Clone)]
 pub(crate) struct FrontendDraftState {
-    service: DraftService,
+    inner: Arc<DraftRuntime>,
 }
 
 impl FrontendDraftState {
@@ -33,9 +47,34 @@ impl FrontendDraftState {
             .path()
             .app_cache_dir()
             .map_err(|error| error.to_string())?;
-        let service = DraftService::new(filesystem, &resource_dir, &cache_dir)
-            .map_err(|error| error.message)?;
-        Ok(Self { service })
+        Ok(Self {
+            inner: Arc::new(DraftRuntime {
+                bootstrap: DraftBootstrap {
+                    filesystem,
+                    resource_dir,
+                    cache_dir,
+                },
+                service: OnceLock::new(),
+            }),
+        })
+    }
+
+    fn service(&self) -> Result<&DraftService, DraftError> {
+        self.inner
+            .service
+            .get_or_init(|| {
+                DraftService::new(
+                    Arc::clone(&self.inner.bootstrap.filesystem),
+                    &self.inner.bootstrap.resource_dir,
+                    &self.inner.bootstrap.cache_dir,
+                )
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn warm_up(&self) {
+        let _ = self.service();
     }
 
     pub(crate) fn compile(
@@ -43,7 +82,7 @@ impl FrontendDraftState {
         owner: &OwnerId,
         request: DraftCompileRequest,
     ) -> Result<DraftDelivery, DraftError> {
-        self.service.compile(owner, request)
+        self.service()?.compile(owner, request)
     }
 
     pub(crate) fn typeset_paragraph(
@@ -51,7 +90,7 @@ impl FrontendDraftState {
         owner: &OwnerId,
         request: DraftParagraphRequest,
     ) -> Result<DraftDelivery, DraftError> {
-        self.service.typeset_paragraph(owner, request)
+        self.service()?.typeset_paragraph(owner, request)
     }
 
     pub(crate) fn stop(
@@ -59,7 +98,13 @@ impl FrontendDraftState {
         owner: &OwnerId,
         request: &DraftWorkspaceRequest,
     ) -> Result<bool, DraftError> {
-        self.service.stop(owner, &request.workspace_id)
+        let Some(service) = self.inner.service.get() else {
+            return Ok(false);
+        };
+        service
+            .as_ref()
+            .map_err(Clone::clone)?
+            .stop(owner, &request.workspace_id)
     }
 
     pub(crate) fn takeover(
@@ -67,7 +112,7 @@ impl FrontendDraftState {
         owner: &OwnerId,
         request: &DraftWorkspaceRequest,
     ) -> Result<bool, DraftError> {
-        self.service.takeover(owner, &request.workspace_id)
+        self.service()?.takeover(owner, &request.workspace_id)
     }
 
     pub(crate) fn cache_success(
@@ -76,7 +121,7 @@ impl FrontendDraftState {
         delivery: &DraftDelivery,
         pdf: &[u8],
     ) -> Result<(), DraftError> {
-        self.service.cache_success(owner, delivery, pdf)
+        self.service()?.cache_success(owner, delivery, pdf)
     }
 
     pub(crate) fn save_pdf(
@@ -84,11 +129,17 @@ impl FrontendDraftState {
         owner: &OwnerId,
         request: DraftSavePdfRequest,
     ) -> Result<WriteReceipt, DraftError> {
-        self.service.save_pdf(owner, request)
+        self.service()?.save_pdf(owner, request)
     }
 
     pub(crate) fn revoke_owner(&self, owner: &OwnerId) -> Result<(), DraftError> {
-        self.service.revoke_owner(owner)
+        let Some(service) = self.inner.service.get() else {
+            return Ok(());
+        };
+        match service {
+            Ok(svc) => svc.revoke_owner(owner),
+            Err(error) => Err(error.clone()),
+        }
     }
 
     pub(crate) fn publishable_result(

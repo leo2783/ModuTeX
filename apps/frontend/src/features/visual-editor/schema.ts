@@ -56,6 +56,201 @@ export interface VisualProjection {
 	/** Multiple presentation blocks can belong to one explicit notebook cell. */
 	readonly cellBounds?: readonly (CellBoundary | null)[];
 }
+
+interface TailShift {
+	readonly afterIndex: number;
+	readonly delta: number;
+}
+
+interface LazyProjectionState {
+	readonly baseBlocks: readonly VisualNode[];
+	readonly baseSegments: readonly (readonly InlineSegment[] | null)[];
+	readonly baseCellBounds: readonly (CellBoundary | null)[] | undefined;
+	readonly shifts: readonly TailShift[];
+	readonly monotonicAfter: number;
+	materializedDocument?: VisualNode;
+	materializedSegments?: readonly (readonly InlineSegment[] | null)[];
+	materializedCellBounds?: readonly (CellBoundary | null)[];
+}
+
+const LAZY_STATE = new WeakMap<VisualProjection, LazyProjectionState>();
+
+function blockAnchorBounds(
+	block: VisualNode,
+	segments: readonly InlineSegment[] | null | undefined,
+	cell: CellBoundary | null | undefined
+): { min: number; max: number } | null {
+	const from = block.attrs.from, to = block.attrs.to, editFrom = block.attrs.editFrom, editTo = block.attrs.editTo;
+	if (typeof from !== 'number' || typeof to !== 'number' || typeof editFrom !== 'number' || typeof editTo !== 'number') return null;
+	let min = Math.min(from, to, editFrom, editTo);
+	let max = Math.max(from, to, editFrom, editTo);
+	block.content.forEach((child) => {
+		if (child.type.name === 'math_inline') {
+			min = Math.min(min, child.attrs.from, child.attrs.to, child.attrs.editFrom, child.attrs.editTo);
+			max = Math.max(max, child.attrs.from, child.attrs.to, child.attrs.editFrom, child.attrs.editTo);
+		}
+	});
+	if (segments) {
+		for (const segment of segments) {
+			min = Math.min(min, segment.editFrom, segment.editTo);
+			max = Math.max(max, segment.editFrom, segment.editTo);
+		}
+	}
+	if (cell) {
+		min = Math.min(min, cell.from, cell.to);
+		max = Math.max(max, cell.from, cell.to);
+	}
+	return { min, max };
+}
+
+function computeMonotonicAfter(
+	blocks: readonly VisualNode[],
+	segments: readonly (readonly InlineSegment[] | null)[],
+	cellBounds: readonly (CellBoundary | null)[] | undefined
+): number {
+	const count = blocks.length;
+	if (count === 0) return 0;
+	let nextMin = Infinity;
+	let monotonicFrom = count;
+	for (let index = count - 1; index >= 0; index--) {
+		const bounds = blockAnchorBounds(blocks[index]!, segments[index], cellBounds?.[index]);
+		if (!bounds || bounds.max > nextMin) break;
+		nextMin = bounds.min;
+		monotonicFrom = index;
+	}
+	return monotonicFrom;
+}
+
+function shiftForIndex(shifts: readonly TailShift[], index: number): number {
+	let total = 0;
+	for (let i = 0; i < shifts.length; i++) {
+		const entry = shifts[i]!;
+		if (index > entry.afterIndex) total += entry.delta;
+	}
+	return total;
+}
+
+function shiftVisualNode(node: VisualNode, delta: number): VisualNode {
+	if (delta === 0) return node;
+	const attrs = {
+		...node.attrs,
+		from: node.attrs.from + delta,
+		to: node.attrs.to + delta,
+		editFrom: node.attrs.editFrom + delta,
+		editTo: node.attrs.editTo + delta
+	};
+	let hasInlineAtom = false;
+	node.content.forEach((child) => { if (child.type.name === 'math_inline') hasInlineAtom = true; });
+	if (!hasInlineAtom) return node.type.create(attrs, node.content, node.marks);
+	const children: VisualNode[] = [];
+	node.content.forEach((child) => {
+		if (child.type.name !== 'math_inline') { children.push(child); return; }
+		children.push(child.type.create({
+			...child.attrs,
+			from: child.attrs.from + delta,
+			to: child.attrs.to + delta,
+			editFrom: child.attrs.editFrom + delta,
+			editTo: child.attrs.editTo + delta
+		}, child.content, child.marks));
+	});
+	return node.type.create(attrs, Fragment.from(children), node.marks);
+}
+
+function shiftInlineSegments(list: readonly InlineSegment[] | null, delta: number): readonly InlineSegment[] | null {
+	if (!list || delta === 0) return list;
+	return Object.freeze(list.map((segment) => Object.freeze({
+		...segment,
+		editFrom: segment.editFrom + delta,
+		editTo: segment.editTo + delta
+	})));
+}
+
+function shiftCellBound(cell: CellBoundary | null, delta: number): CellBoundary | null {
+	if (!cell || delta === 0) return cell;
+	return Object.freeze({ ...cell, from: cell.from + delta, to: cell.to + delta });
+}
+
+export function projectedBlockCount(projection: VisualProjection): number {
+	const state = LAZY_STATE.get(projection);
+	return state ? state.baseBlocks.length : projection.document.childCount;
+}
+
+export function projectedBlockAt(projection: VisualProjection, index: number): VisualNode {
+	const state = LAZY_STATE.get(projection);
+	if (!state) return projection.document.child(index);
+	if (state.materializedDocument) return state.materializedDocument.child(index);
+	return shiftVisualNode(state.baseBlocks[index]!, shiftForIndex(state.shifts, index));
+}
+
+export function projectedSegmentsAt(projection: VisualProjection, index: number): readonly InlineSegment[] | null {
+	const state = LAZY_STATE.get(projection);
+	if (!state) return projection.segments?.[index] ?? null;
+	if (state.materializedSegments) return state.materializedSegments[index] ?? null;
+	return shiftInlineSegments(state.baseSegments[index] ?? null, shiftForIndex(state.shifts, index));
+}
+
+export function projectedCellBoundAt(projection: VisualProjection, index: number): CellBoundary | null {
+	const state = LAZY_STATE.get(projection);
+	if (!state) return projection.cellBounds?.[index] ?? null;
+	if (state.materializedCellBounds) return state.materializedCellBounds[index] ?? null;
+	return shiftCellBound(state.baseCellBounds?.[index] ?? null, shiftForIndex(state.shifts, index));
+}
+
+function createLazyProjection(
+	meta: {
+		documentId: string;
+		version: number;
+		bodyStart?: number;
+		bodyEnd?: number;
+		viewDocument?: VisualNode;
+		boundaries: readonly (readonly number[] | null)[];
+	},
+	state: LazyProjectionState
+): VisualProjection {
+	const projection: VisualProjection = {
+		documentId: meta.documentId,
+		version: meta.version,
+		bodyStart: meta.bodyStart,
+		bodyEnd: meta.bodyEnd,
+		viewDocument: meta.viewDocument,
+		boundaries: meta.boundaries,
+		get document(): VisualNode {
+			if (!state.materializedDocument) {
+				const blocks = state.baseBlocks.map((block, index) => shiftVisualNode(block, shiftForIndex(state.shifts, index)));
+				state.materializedDocument = visualSchema.nodes.doc!.create(null, blocks);
+			}
+			return state.materializedDocument;
+		},
+		get segments(): readonly (readonly InlineSegment[] | null)[] {
+			if (!state.materializedSegments) {
+				state.materializedSegments = Object.freeze(
+					state.baseSegments.map((seg, index) => shiftInlineSegments(seg, shiftForIndex(state.shifts, index)))
+				);
+			}
+			return state.materializedSegments;
+		},
+		get cellBounds(): readonly (CellBoundary | null)[] | undefined {
+			if (!state.baseCellBounds) return undefined;
+			if (!state.materializedCellBounds) {
+				const movedCells = new Map<CellBoundary, CellBoundary>();
+				state.materializedCellBounds = Object.freeze(state.baseCellBounds.map((cell, index) => {
+					if (!cell) return null;
+					const delta = shiftForIndex(state.shifts, index);
+					if (delta === 0) return cell;
+					let moved = movedCells.get(cell);
+					if (!moved) {
+						moved = Object.freeze({ ...cell, from: cell.from + delta, to: cell.to + delta });
+						movedCells.set(cell, moved);
+					}
+					return moved;
+				}));
+			}
+			return state.materializedCellBounds;
+		}
+	};
+	LAZY_STATE.set(projection, state);
+	return projection;
+}
 const normalized = (value: string) => value.replace(/\r\n|\r/g, '\n');
 function sourceWrapper(source: SourceDocument, node: SyntaxNode): InlineWrapper {
 	const open = source.read(node.span.from, node.content!.from), close = source.read(node.content!.to, node.span.to);
@@ -437,9 +632,26 @@ export function projectVisual(source: SourceDocument, parsed: SourceProjection):
 			for (let index = first; index < cursor; index++) cellBounds[index] = cell;
 		}
 	}
-	return { documentId: source.documentId, version: source.version, document: visualSchema.nodes.doc!.create(null, blocks), bodyStart: body?.content?.from, bodyEnd: body?.content?.to,
-		cellBounds: Object.freeze(cellBounds),
-		boundaries: Object.freeze(boundaries), segments: Object.freeze(segments) };
+	const frozenCellBounds = Object.freeze(cellBounds);
+	const frozenSegments = Object.freeze(segments);
+	const doc = visualSchema.nodes.doc!.create(null, blocks);
+	const state: LazyProjectionState = {
+		baseBlocks: blocks,
+		baseSegments: frozenSegments,
+		baseCellBounds: frozenCellBounds,
+		shifts: [],
+		monotonicAfter: computeMonotonicAfter(blocks, frozenSegments, frozenCellBounds),
+		materializedDocument: doc,
+		materializedSegments: frozenSegments,
+		materializedCellBounds: frozenCellBounds
+	};
+	const projection: VisualProjection = {
+		documentId: source.documentId, version: source.version, document: doc,
+		bodyStart: body?.content?.from, bodyEnd: body?.content?.to,
+		cellBounds: frozenCellBounds, boundaries: Object.freeze(boundaries), segments: frozenSegments
+	};
+	LAZY_STATE.set(projection, state);
+	return projection;
 }
 const escaped: Record<string, string> = { '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '%': '\\%', '&': '\\&', '#': '\\#', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' };
 export function escapeVisualText(value: string): string { return normalized(value).replace(/[\\{}$%&#_^~]/g, (character) => escaped[character]!); }
@@ -464,7 +676,7 @@ function plainSegment(projection: VisualProjection, index: number, block: Visual
 	const boundaries = projection.boundaries[index];
 	if (!boundaries) return null;
 	const value = block.textBetween(0, block.content.size, '', '\ufffc');
-	const anchored = projection.document.child(index);
+	const anchored = projectedBlockAt(projection, index);
 	const editFrom = anchored.attrs.editFrom, editTo = value.length === 0 && boundaries.length === 1 ? editFrom : anchored.attrs.editTo;
 	if (boundaries.length !== value.length + 1 || boundaries[0] !== 0 || typeof editFrom !== 'number' ||
 		typeof editTo !== 'number' || boundaries.at(-1) !== editTo - editFrom) return null;
@@ -472,7 +684,7 @@ function plainSegment(projection: VisualProjection, index: number, block: Visual
 		marks: Object.freeze([]), wrapped: false, wrappers: Object.freeze([]) });
 }
 function segmentsForBlock(projection: VisualProjection, index: number, block: VisualNode): readonly InlineSegment[] | null {
-	const existing = projection.segments?.[index];
+	const existing = projectedSegmentsAt(projection, index);
 	if (existing !== null && existing !== undefined) return existing;
 	const plain = plainSegment(projection, index, block);
 	return plain ? Object.freeze([plain]) : null;
@@ -580,10 +792,13 @@ function markedTextInsertion(
 	};
 }
 function blockEdits(source: SourceDocument, projection: VisualProjection, transaction: Transaction): readonly BlockEdit[] {
-	if (source.documentId !== projection.documentId || source.version !== projection.version ||
-		!transaction.before.eq(projection.document) && !transaction.before.eq(projection.viewDocument ?? projection.document)) throw new Error('STALE_VISUAL');
+	const matchesBefore = transaction.before === projection.viewDocument ||
+		(projection.viewDocument ? transaction.before.eq(projection.viewDocument) : false) ||
+		transaction.before.eq(projection.document);
+	if (source.documentId !== projection.documentId || source.version !== projection.version || !matchesBefore) throw new Error('STALE_VISUAL');
 	if (!transaction.docChanged) return [];
-	if (transaction.doc.childCount !== projection.document.childCount) throw new Error('VISUAL_STRUCTURE');
+	const blockCount = projectedBlockCount(projection);
+	if (transaction.doc.childCount !== blockCount) throw new Error('VISUAL_STRUCTURE');
 	const edits: BlockEdit[] = [];
 	// Keep the actual edit coordinates: a textual diff can move a deletion across
 	// repeated text and consequently across a TeX wrapper boundary.
@@ -631,7 +846,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 	const sparseIndices = sparseLengthEdit ? [...localRanges.keys()].sort((left, right) => left - right) : null;
 	const processBlock = (index: number, oldStart: number, newStart: number, before: VisualNode, after: VisualNode,
 		actual: readonly { from: number; to: number }[]) => {
-		const anchoredBefore = projection.document.child(index);
+		const anchoredBefore = projectedBlockAt(projection, index);
 		if (before.eq(after)) return;
 		if (before.type !== after.type || JSON.stringify(before.attrs) !== JSON.stringify(after.attrs) || before.type.name !== 'source_block') throw new Error('VISUAL_STRUCTURE');
 		// Inline atoms occupy one PM position even though textContent omits them.
@@ -651,7 +866,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 		while (!scalarBoundary(nextText, newTo)) newTo++;
 		const inserted = nextText.slice(from, newTo);
 		if (inserted.includes('\r')) throw new Error('VISUAL_TEXT_EOL');
-		const inline = projection.segments?.[index];
+		const inline = projectedSegmentsAt(projection, index);
 		if (inline) {
 			if (inline.some((segment) => segment.atom && from < segment.to && oldTo > segment.from)) throw new Error('VISUAL_INLINE_ATOM');
 			const segmentIndex = inline.findIndex((segment) => {
@@ -723,7 +938,7 @@ function blockEdits(source: SourceDocument, projection: VisualProjection, transa
 		const orderedRanges = ranges.slice().sort((left, right) => left.from - right.from || left.to - right.to);
 		let rangeCursor = 0;
 		let beforeOffset = 0, afterOffset = 0;
-		for (let index = 0; index < projection.document.childCount; index++) {
+		for (let index = 0; index < blockCount; index++) {
 			const before = transaction.before.child(index), after = transaction.doc.child(index);
 			const oldStart = beforeOffset + 1, oldEnd = oldStart + before.content.size;
 			while (rangeCursor < orderedRanges.length && orderedRanges[rangeCursor]!.from < oldStart) rangeCursor++;
@@ -746,7 +961,8 @@ export function visualPatches(source: SourceDocument, projection: VisualProjecti
 export function prepareVisualEdit(source: SourceDocument, projection: VisualProjection, transaction: Transaction): PreparedVisualEdit {
 	const edits = Object.freeze([...blockEdits(source, projection, transaction)]);
 	const patches = edits.map(edit => edit.patch).sort((left, right) => left.from - right.from || left.to - right.to);
-	const end = projection.document.lastChild?.attrs.to;
+	const blockCount = projectedBlockCount(projection);
+	const end = blockCount > 0 ? projectedBlockAt(projection, blockCount - 1).attrs.to : undefined;
 	if (edits.length && typeof end === 'number' && end > 0 && source.read(end, Math.min(source.length, end + 14)).startsWith('\\end{document}') &&
 		(!/[\r\n]/.test(source.read(end - 1, end)) || patches.some(patch => patch.to === end && patch.insert.length > 0 && !/[\r\n]$/.test(patch.insert)))) {
 		const last = patches.at(-1);
@@ -778,10 +994,9 @@ export function advanceVisual(
 	source: SourceDocument, projection: VisualProjection, transaction: Transaction, next: SourceDocument, prepared?: PreparedVisualEdit
 ): VisualProjection {
 	prepared ??= prepareVisualEdit(source, projection, transaction);
-	if (prepared && (prepared.source !== source || prepared.projection !== projection || prepared.transaction !== transaction ||
-		prepared.before !== transaction.before || prepared.document !== transaction.doc)) throw new Error('STALE_VISUAL');
-	const edits = prepared?.edits ?? blockEdits(source, projection, transaction);
-	const patches = prepared?.patches ?? edits.map((edit) => edit.patch);
+	if (prepared.source !== source || prepared.projection !== projection || prepared.transaction !== transaction ||
+		prepared.before !== transaction.before || prepared.document !== transaction.doc) throw new Error('STALE_VISUAL');
+	const { edits, patches } = prepared;
 	const changed = patches.some((patch) => patch.insert !== patch.expected);
 	if (next.documentId !== source.documentId || next.version !== source.version + (changed ? 1 : 0)) throw new Error('STALE_VISUAL');
 	const change: SourceChange = { documentId: source.documentId, beforeVersion: source.version, afterVersion: next.version,
@@ -792,41 +1007,62 @@ export function advanceVisual(
 		delta += patch.insert.length - (patch.to - patch.from);
 	}
 	if (next.length !== source.length + delta) throw new Error('VISUAL_RECEIPT');
+	const firstPatch = patches[0], lastPatch = patches.at(-1);
+	const mapAnchor = (position: number, bias: 'before' | 'after') => {
+		if (Number.isSafeInteger(position) && position >= 0 && position <= change.oldLength) {
+			if (!firstPatch || position < firstPatch.from) return position;
+			if (lastPatch && position > lastPatch.to) return position + delta;
+		}
+		return mapPosition(change, position, bias);
+	};
 	const separatedEnd = patches.some((patch) => !edits.some((edit) => edit.patch === patch));
-	const blocks: VisualNode[] = [], boundaries: (readonly number[] | null)[] = [], segments: (readonly InlineSegment[] | null)[] = [];
+	const childCount = transaction.doc.childCount;
 	const byIndex = new Map<number, BlockEdit[]>();
-	let firstEditedIndex = transaction.doc.childCount;
+	let firstEditedIndex = childCount;
+	let lastEditedIndex = -1;
 	for (const edit of edits) {
 		const group = byIndex.get(edit.index);
 		if (group) group.push(edit); else byIndex.set(edit.index, [edit]);
 		firstEditedIndex = Math.min(firstEditedIndex, edit.index);
+		lastEditedIndex = Math.max(lastEditedIndex, edit.index);
 	}
-	const positionMoved = (position: unknown, bias: 'before' | 'after') =>
-		typeof position === 'number' && Number.isSafeInteger(position) && mapPosition(change, position, bias) !== position;
-	for (let index = 0; index < firstEditedIndex; index++) {
-		const attrs = projection.document.child(index).attrs;
-		if (positionMoved(attrs.from, 'after') || positionMoved(attrs.editFrom, 'after') ||
-			positionMoved(attrs.to, 'before') || positionMoved(attrs.editTo, 'before')) {
-			firstEditedIndex = index;
-			break;
-		}
-	}
-	// Earlier canonical nodes are reusable only when their source anchors did not move.
-	for (let index = 0; index < firstEditedIndex; index++) {
-		blocks.push(projection.document.child(index));
-		boundaries.push(projection.boundaries[index] ?? null);
-		segments.push(projection.segments?.[index] ?? null);
-	}
-	for (let index = firstEditedIndex; index < transaction.doc.childCount; index++) {
+	const prevState = LAZY_STATE.get(projection);
+	const canUseTailShift = Boolean(
+		prevState &&
+		lastEditedIndex >= 0 &&
+		lastEditedIndex < childCount - 1 &&
+		!separatedEnd &&
+		lastEditedIndex + 1 >= prevState.monotonicAfter &&
+		firstPatch && lastPatch &&
+		(() => {
+			// Verify no earlier block moved and the first tail block is strictly after lastPatch.to.
+			if (firstEditedIndex > 0) {
+				const prevBlock = projectedBlockAt(projection, firstEditedIndex - 1);
+				const prevBounds = blockAnchorBounds(prevBlock, projectedSegmentsAt(projection, firstEditedIndex - 1), projectedCellBoundAt(projection, firstEditedIndex - 1));
+				if (!prevBounds || firstEditedIndex - 1 < prevState.monotonicAfter || prevBounds.max >= firstPatch.from) {
+					return false;
+				}
+			}
+			const nextTailIdx = lastEditedIndex + 1;
+			const nextTail = projectedBlockAt(projection, nextTailIdx);
+			const nextBounds = blockAnchorBounds(nextTail, projectedSegmentsAt(projection, nextTailIdx), projectedCellBoundAt(projection, nextTailIdx));
+			if (!nextBounds || nextBounds.min <= lastPatch.to) return false;
+			// Ensure cellBounds at lastEditedIndex does not span into lastEditedIndex + 1.
+			const editedCell = projectedCellBoundAt(projection, lastEditedIndex);
+			if (editedCell && editedCell.last > lastEditedIndex) return false;
+			return true;
+		})()
+	);
+
+	const updateSingleBlock = (index: number) => {
 		const node = transaction.doc.child(index), group = byIndex.get(index) ?? [], edit = group[0];
-		const anchoredBefore = projection.document.child(index), displayedBefore = transaction.before.child(index);
+		const anchoredBefore = projectedBlockAt(projection, index), displayedBefore = transaction.before.child(index);
 		const attrs = { ...node.attrs,
-			from: mapPosition(change, anchoredBefore.attrs.from, edit ? 'before' : 'after'),
-			to: mapPosition(change, anchoredBefore.attrs.to, edit ? 'after' : 'before'),
-			editFrom: mapPosition(change, anchoredBefore.attrs.editFrom, edit ? 'before' : 'after'),
-			editTo: mapPosition(change, anchoredBefore.attrs.editTo, edit ? 'after' : 'before') };
-		// The generated separator belongs to the document boundary, not editable cell text.
-		if (separatedEnd && edit && index === projection.document.childCount - 1) {
+			from: mapAnchor(anchoredBefore.attrs.from, edit ? 'before' : 'after'),
+			to: mapAnchor(anchoredBefore.attrs.to, edit ? 'after' : 'before'),
+			editFrom: mapAnchor(anchoredBefore.attrs.editFrom, edit ? 'before' : 'after'),
+			editTo: mapAnchor(anchoredBefore.attrs.editTo, edit ? 'after' : 'before') };
+		if (separatedEnd && edit && index === childCount - 1) {
 			attrs.to -= source.profile.preferredLineEnding.length;
 			if (anchoredBefore.attrs.editTo === anchoredBefore.attrs.to) attrs.editTo -= source.profile.preferredLineEnding.length;
 		}
@@ -841,20 +1077,21 @@ export function advanceVisual(
 			const anchored = atomAnchors.get(child);
 			if (!anchored) throw new Error('VISUAL_INLINE_ATOM');
 			const childAttrs = { ...child.attrs,
-				from: mapPosition(change, anchored.attrs.from, 'after'), to: mapPosition(change, anchored.attrs.to, 'before'),
-				editFrom: mapPosition(change, anchored.attrs.editFrom, 'after'), editTo: mapPosition(change, anchored.attrs.editTo, 'before') };
+				from: mapAnchor(anchored.attrs.from, 'after'), to: mapAnchor(anchored.attrs.to, 'before'),
+				editFrom: mapAnchor(anchored.attrs.editFrom, 'after'), editTo: mapAnchor(anchored.attrs.editTo, 'before') };
 			const changed = (['from', 'to', 'editFrom', 'editTo'] as const).some(name => childAttrs[name] !== child.attrs[name]);
 			contentChanged ||= changed;
 			children.push(changed ? child.type.create(childAttrs, child.content, child.marks) : child);
 		});
 		const anchorsChanged = (['from', 'to', 'editFrom', 'editTo'] as const).some(name => attrs[name] !== node.attrs[name]);
-		blocks.push(anchorsChanged || contentChanged ? node.type.create(attrs, Fragment.from(children), node.marks) : node);
-		const projectedInline = projection.segments?.[index] ?? null;
+		const updatedBlock = anchorsChanged || contentChanged ? node.type.create(attrs, Fragment.from(children), node.marks) : node;
+		const projectedInline = projectedSegmentsAt(projection, index);
 		const marked = group.find(item => item.markedInsertion);
-		const fallback = marked && !projectedInline ? plainSegment(projection, index, projection.document.child(index)) : null;
+		const fallback = marked && !projectedInline ? plainSegment(projection, index, anchoredBefore) : null;
 		const inline = projectedInline ?? (fallback ? [fallback] : null);
 		const bySegment = new Map(group.filter((item) => item.segment !== undefined).map((item) => [item.segment, item]));
 		let visualShift = 0;
+		let updatedSegments: readonly InlineSegment[] | null = null;
 		if (inline) {
 			const nextSegments: InlineSegment[] = [];
 			for (let ordinal = 0; ordinal < inline.length; ordinal++) {
@@ -864,11 +1101,11 @@ export function advanceVisual(
 					if (local < 0 || local >= segment.boundaries.length ||
 						segment.editFrom + segment.boundaries[local]! !== marked.patch.from) throw new Error('VISUAL_MAPPING');
 					const base = segment.from + visualShift;
-					const sourceBefore = mapPosition(change, marked.patch.from, 'before');
-					const sourceAfter = mapPosition(change, marked.patch.from, 'after');
+					const sourceBefore = mapAnchor(marked.patch.from, 'before');
+					const sourceAfter = mapAnchor(marked.patch.from, 'after');
 					if (local > 0) nextSegments.push(Object.freeze({
 						...segment, from: base, to: base + local,
-						editFrom: mapPosition(change, segment.editFrom, 'after'), editTo: sourceBefore,
+						editFrom: mapAnchor(segment.editFrom, 'after'), editTo: sourceBefore,
 						boundaries: Object.freeze(segment.boundaries.slice(0, local + 1))
 					}));
 					nextSegments.push(Object.freeze({
@@ -882,7 +1119,7 @@ export function advanceVisual(
 						const first = segment.boundaries[local]!;
 						nextSegments.push(Object.freeze({
 							...segment, from: base + local + marked.insert.length, to: base + length + marked.insert.length,
-							editFrom: sourceAfter, editTo: mapPosition(change, segment.editTo, 'after'),
+							editFrom: sourceAfter, editTo: mapAnchor(segment.editTo, 'after'),
 							boundaries: Object.freeze(segment.boundaries.slice(local).map(offset => offset - first))
 						}));
 					}
@@ -896,31 +1133,140 @@ export function advanceVisual(
 					offsets = editBoundaries(offsets, from, to, edit.insert, source.profile.preferredLineEnding);
 				}
 				const visualDelta = edit && edit.segment !== undefined ? edit.insert.length - (edit.to - edit.from) : 0;
-				const next = Object.freeze({ ...segment, from: segment.from + visualShift,
+				const nextSeg = Object.freeze({ ...segment, from: segment.from + visualShift,
 					to: segment.to + visualShift + visualDelta,
-					editFrom: mapPosition(change, segment.editFrom, edited ? 'before' : 'after'),
-					editTo: mapPosition(change, segment.editTo, edited || segment.editFrom === segment.editTo ? 'after' : 'before'), boundaries: offsets });
+					editFrom: mapAnchor(segment.editFrom, edited ? 'before' : 'after'),
+					editTo: mapAnchor(segment.editTo, edited || segment.editFrom === segment.editTo ? 'after' : 'before'), boundaries: offsets });
 				visualShift += visualDelta;
-				nextSegments.push(next);
+				nextSegments.push(nextSeg);
 			}
 			const visible = nextSegments.filter(segment => segment.from !== segment.to || segment.wrapped);
 			if (!visible.length && nextSegments.length) visible.push(nextSegments[0]!);
-			segments.push(Object.freeze(visible));
-		} else segments.push(null);
+			updatedSegments = Object.freeze(visible);
+		}
 		const old = projection.boundaries[index];
-		if (marked) { boundaries.push(null); continue; }
-		if (!edit || !old) { boundaries.push(old ?? null); continue; }
-		boundaries.push(editBoundaries(old, edit.from, edit.to, edit.insert, source.profile.preferredLineEnding));
+		let updatedBoundary: readonly number[] | null;
+		if (marked) updatedBoundary = null;
+		else if (!edit || !old) updatedBoundary = old ?? null;
+		else updatedBoundary = editBoundaries(old, edit.from, edit.to, edit.insert, source.profile.preferredLineEnding);
+		return { updatedBlock, updatedSegments, updatedBoundary };
+	};
+
+	if (canUseTailShift && prevState) {
+		// O(k) fast path: only update blocks in [firstEditedIndex..lastEditedIndex]
+		// and record a constant O(1) tail shift for all subsequent monotonic blocks.
+		const nextBaseBlocks = prevState.baseBlocks.slice();
+		const nextBaseSegments = prevState.baseSegments.slice();
+		const nextBoundaries = projection.boundaries.slice();
+		const nextBaseCellBounds = prevState.baseCellBounds ? prevState.baseCellBounds.slice() : undefined;
+		const existingShifts = prevState.shifts;
+		for (let index = firstEditedIndex; index <= lastEditedIndex; index++) {
+			const { updatedBlock, updatedSegments, updatedBoundary } = updateSingleBlock(index);
+			// Store base value adjusted inversely for existing shifts that apply to `index`,
+			// so adding shiftForIndex(nextShifts, index) reproduces the exact updated anchors.
+			const priorShift = shiftForIndex(existingShifts, index);
+			nextBaseBlocks[index] = shiftVisualNode(updatedBlock, -priorShift);
+			nextBaseSegments[index] = shiftInlineSegments(updatedSegments, -priorShift);
+			nextBoundaries[index] = updatedBoundary;
+			if (nextBaseCellBounds) {
+				const cell = projectedCellBoundAt(projection, index);
+				if (cell) {
+					const movedCell = Object.freeze({ ...cell, from: mapAnchor(cell.from, 'before'), to: mapAnchor(cell.to, 'after') });
+					const storedCell = shiftCellBound(movedCell, -priorShift);
+					for (let c = cell.first; c <= cell.last; c++) nextBaseCellBounds[c] = storedCell;
+				}
+			}
+		}
+		let nextShifts: TailShift[];
+		if (delta === 0) {
+			nextShifts = existingShifts.slice();
+		} else if (existingShifts.length > 0 && existingShifts.at(-1)!.afterIndex === lastEditedIndex) {
+			nextShifts = existingShifts.slice();
+			const last = nextShifts[nextShifts.length - 1]!;
+			const merged = last.delta + delta;
+			if (merged === 0) nextShifts.pop();
+			else nextShifts[nextShifts.length - 1] = { afterIndex: lastEditedIndex, delta: merged };
+		} else {
+			nextShifts = [...existingShifts, { afterIndex: lastEditedIndex, delta }];
+		}
+		// Compact shifts if they accumulate across more than 8 distinct edit regions.
+		if (nextShifts.length > 8) {
+			for (let i = 0; i < nextBaseBlocks.length; i++) {
+				const d = shiftForIndex(nextShifts, i);
+				if (d !== 0) {
+					nextBaseBlocks[i] = shiftVisualNode(nextBaseBlocks[i]!, d);
+					nextBaseSegments[i] = shiftInlineSegments(nextBaseSegments[i] ?? null, d);
+					if (nextBaseCellBounds && nextBaseCellBounds[i]) {
+						nextBaseCellBounds[i] = shiftCellBound(nextBaseCellBounds[i]!, d);
+					}
+				}
+			}
+			nextShifts = [];
+		}
+		return createLazyProjection({
+			documentId: next.documentId,
+			version: next.version,
+			bodyStart: projection.bodyStart === undefined ? undefined : mapAnchor(projection.bodyStart, 'before'),
+			bodyEnd: projection.bodyEnd === undefined ? undefined : mapAnchor(projection.bodyEnd, 'after'),
+			viewDocument: transaction.doc,
+			boundaries: Object.freeze(nextBoundaries)
+		}, {
+			baseBlocks: nextBaseBlocks,
+			baseSegments: nextBaseSegments,
+			baseCellBounds: nextBaseCellBounds,
+			shifts: nextShifts,
+			monotonicAfter: prevState.monotonicAfter
+		});
+	}
+
+	const blocks: VisualNode[] = [], boundaries: (readonly number[] | null)[] = [], segments: (readonly InlineSegment[] | null)[] = [];
+	const positionMoved = (position: unknown, bias: 'before' | 'after') =>
+		typeof position === 'number' && Number.isSafeInteger(position) && mapAnchor(position, bias) !== position;
+	for (let index = 0; index < firstEditedIndex; index++) {
+		const attrs = projectedBlockAt(projection, index).attrs;
+		if (positionMoved(attrs.from, 'after') || positionMoved(attrs.editFrom, 'after') ||
+			positionMoved(attrs.to, 'before') || positionMoved(attrs.editTo, 'before')) {
+			firstEditedIndex = index;
+			break;
+		}
+	}
+	// Earlier canonical nodes are reusable only when their source anchors did not move.
+	for (let index = 0; index < firstEditedIndex; index++) {
+		blocks.push(projectedBlockAt(projection, index));
+		boundaries.push(projection.boundaries[index] ?? null);
+		segments.push(projectedSegmentsAt(projection, index));
+	}
+	for (let index = firstEditedIndex; index < childCount; index++) {
+		const { updatedBlock, updatedSegments, updatedBoundary } = updateSingleBlock(index);
+		blocks.push(updatedBlock);
+		segments.push(updatedSegments);
+		boundaries.push(updatedBoundary);
 	}
 	const movedCells = new Map<CellBoundary, CellBoundary>();
 	const cellBounds = projection.cellBounds?.map(cell => {
 		if (!cell) return null;
 		let moved = movedCells.get(cell);
-		if (!moved) { moved = Object.freeze({ ...cell, from: mapPosition(change, cell.from, 'before'), to: mapPosition(change, cell.to, 'after') }); movedCells.set(cell, moved); }
+		if (!moved) { moved = Object.freeze({ ...cell, from: mapAnchor(cell.from, 'before'), to: mapAnchor(cell.to, 'after') }); movedCells.set(cell, moved); }
 		return moved;
 	});
-	return { documentId: next.documentId, version: next.version, document: visualSchema.nodes.doc!.create(null, blocks), cellBounds,
-		bodyStart: projection.bodyStart === undefined ? undefined : mapPosition(change, projection.bodyStart, 'before'),
-		bodyEnd: projection.bodyEnd === undefined ? undefined : mapPosition(change, projection.bodyEnd, 'after'),
-		viewDocument: transaction.doc, boundaries: Object.freeze(boundaries), segments: Object.freeze(segments) };
+	const frozenSegments = Object.freeze(segments);
+	const frozenCellBounds = cellBounds ? Object.freeze(cellBounds) : undefined;
+	const doc = visualSchema.nodes.doc!.create(null, blocks);
+	const nextProjection: VisualProjection = {
+		documentId: next.documentId, version: next.version, document: doc, cellBounds: frozenCellBounds,
+		bodyStart: projection.bodyStart === undefined ? undefined : mapAnchor(projection.bodyStart, 'before'),
+		bodyEnd: projection.bodyEnd === undefined ? undefined : mapAnchor(projection.bodyEnd, 'after'),
+		viewDocument: transaction.doc, boundaries: Object.freeze(boundaries), segments: frozenSegments
+	};
+	LAZY_STATE.set(nextProjection, {
+		baseBlocks: blocks,
+		baseSegments: frozenSegments,
+		baseCellBounds: frozenCellBounds,
+		shifts: [],
+		monotonicAfter: computeMonotonicAfter(blocks, frozenSegments, frozenCellBounds),
+		materializedDocument: doc,
+		materializedSegments: frozenSegments,
+		materializedCellBounds: frozenCellBounds
+	});
+	return nextProjection;
 }

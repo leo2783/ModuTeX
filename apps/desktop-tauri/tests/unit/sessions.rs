@@ -2,29 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("modutex-sessions-{tag}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn owner(label: &str) -> OwnerId {
-    OwnerId::from_label(label).expect("valid owner label")
-}
+use crate::test_support::{owner, TempTestDir as TempDir};
 
 #[test]
 fn open_and_get_return_the_registered_selection() {

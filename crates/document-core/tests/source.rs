@@ -79,6 +79,40 @@ fn public_offsets_are_utf16_and_never_split_a_scalar() {
 }
 
 #[test]
+fn generated_sources_preserve_line_endings_and_utf16_ranges() {
+    let alphabet = ['a', '\r', '\n', 'é', '中', '🦀'];
+    for length in 0..=3 {
+        for mut index in 0..alphabet.len().pow(length) {
+            let mut text = String::new();
+            for _ in 0..length {
+                text.push(alphabet[index % alphabet.len()]);
+                index /= alphabet.len();
+            }
+            let units: Vec<_> = text.encode_utf16().collect();
+            let doc = open(&text, "ranges");
+            assert_eq!(doc.len(), units.len());
+            let unpaired = text.replace("\r\n", "");
+            assert_eq!(
+                doc.profile().original_line_endings,
+                LineEndings {
+                    crlf: (text.len() - unpaired.len()) / 2,
+                    cr: unpaired.matches('\r').count(),
+                    lf: unpaired.matches('\n').count(),
+                }
+            );
+            for from in 0..=units.len() {
+                for to in from..=units.len() {
+                    let expected = String::from_utf16(&units[..from])
+                        .and_then(|_| String::from_utf16(&units[from..to]))
+                        .map_err(|_| SourceError::Range);
+                    assert_eq!(doc.read(from, to), expected, "{text:?} {from}..{to}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn transactions_validate_atomically_and_noops_do_not_advance_versions() {
     let document = open("abcdefghij", "document-1");
     let original_bytes = document.to_bytes();

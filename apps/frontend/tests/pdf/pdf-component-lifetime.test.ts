@@ -1,228 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { File as NodeFile } from 'node:buffer';
-import fs from 'node:fs';
-import path from 'node:path';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
 import {
+	createPdfViewHarness,
 	deferred,
+	observePdfLoadingTasks,
 	onePage,
-	setupPdfJsdomEnvironment,
 	twoPages,
 	within,
-	type DOMWindow,
 	type LoadingTaskRecord,
-	type PublicLoadingTask
+	type MountedPdfView
 } from '../helpers/pdf-jsdom-harness.ts';
 
-type MountedPdfView = { setActive(value: boolean): void; setBytes(value: Uint8Array): void };
-type PdfViewHarnessApi = {
-	mount: {
-		(component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }): MountedPdfView;
-		(component: unknown, options: { target: HTMLElement }): unknown;
-	};
-	unmount: (instance: unknown) => Promise<void>;
-	flushSync: (fn?: () => void) => void;
-	tick: () => Promise<void>;
-	PdfViewHarness: unknown;
-	App: unknown;
-	createProbeTask(bytes: Uint8Array): PublicLoadingTask;
-	observePdfLoadingTasks: (
-		prototype: object,
-		listener: (record: LoadingTaskRecord) => void
-	) => () => void;
-};
-
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-const appPath = fileURLToPath(new URL('../../src/App.svelte', import.meta.url)).replaceAll('\\', '/');
-const pdfViewPath = fileURLToPath(new URL('../../src/features/pdf/PdfView.svelte', import.meta.url))
-	.replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: DOMWindow } | null = null;
-let restoreJsdom: (() => void) | null = null;
-
-test.after(() => {
-	try {
-		restoreJsdom?.();
-	} finally {
-		dom = null;
-		restoreJsdom = null;
-		if (tempDir) {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-			tempDir = null;
-		}
-	}
+const harness = await createPdfViewHarness({
+	prefix: '.pdf-lifetime-',
+	url: 'https://pdf-view.test',
+	includeApp: true,
+	keyedBytes: true
 });
-
-const buildDir = fs.mkdtempSync(path.join(frontendRoot, '.pdf-lifetime-'));
-tempDir = buildDir;
-const harnessPath = path.join(buildDir, 'PdfViewHarness.svelte');
-const entryFile = path.join(buildDir, 'entry.js');
-const harnessImportPath = harnessPath.replaceAll('\\', '/');
-
-fs.writeFileSync(
-	harnessPath,
-	`<script lang="ts">
-	import PdfView from '${pdfViewPath}';
-
-	let { bytes: initialBytes, onError, onPageCount } = $props<{
-		bytes: Uint8Array;
-		onError: (message: string) => void;
-		onPageCount: (count: number) => void;
-	}>();
-	let bytes = $state(initialBytes);
-	let active = $state(true);
-
-	export function setActive(value: boolean) {
-		active = value;
-	}
-	export function setBytes(value: Uint8Array) {
-		bytes = value;
-	}
-</script>
-
-{#key bytes}
-<PdfView {bytes} {active} locale="en" {onError} {onPageCount} />
-{/key}
-`
-);
-
-fs.writeFileSync(
-	entryFile,
-	`import { mount, unmount, flushSync, tick } from 'svelte';
-import PdfViewHarness from '${harnessImportPath}';
-import App from '${appPath}';
-import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-
-export { mount, unmount, flushSync, tick, PdfViewHarness, App };
-
-// Return the actual public getDocument result. This uses the same bundled worker
-// URL as PdfView and does not replace or wrap PDF.js's loading-task provider.
-export function createProbeTask(bytes) {
-	GlobalWorkerOptions.workerSrc = workerUrl;
-	return getDocument({
-		data: new Uint8Array(bytes),
-		enableXfa: false,
-		stopAtErrors: true,
-		disableAutoFetch: true,
-		disableStream: true,
-		useSystemFonts: true,
-		maxImageSize: 16777216
-	});
-}
-
-// The prototype comes from a real, already-settled probe task. Instrument only
-// its public methods and forward the original receiver, arguments, and results.
-export function observePdfLoadingTasks(prototype, listener) {
-	const promiseDescriptor = Object.getOwnPropertyDescriptor(prototype, 'promise');
-	const destroyDescriptor = Object.getOwnPropertyDescriptor(prototype, 'destroy');
-	if (typeof promiseDescriptor?.get !== 'function' || typeof destroyDescriptor?.value !== 'function') {
-		throw new Error('The real PDF.js loading-task prototype lacks its public lifecycle methods');
-	}
-
-	const originalPromiseGetter = promiseDescriptor.get;
-	const originalDestroy = destroyDescriptor.value;
-	const records = new WeakMap();
-
-	Object.defineProperty(prototype, 'promise', {
-		...promiseDescriptor,
-		get() {
-			const promise = originalPromiseGetter.call(this);
-			if (!records.has(this)) {
-				const record = {
-					task: this,
-					promise,
-					settled: Promise.resolve(promise).then(
-						() => ({ status: 'fulfilled' }),
-						(error) => ({ status: 'rejected', error })
-					),
-					destroyCalls: 0,
-					destroyResults: []
-				};
-				records.set(this, record);
-				listener(record);
-			}
-			return promise;
-		}
-	});
-
-	Object.defineProperty(prototype, 'destroy', {
-		...destroyDescriptor,
-		value: function (...args) {
-			const record = records.get(this);
-			if (record) record.destroyCalls += 1;
-			const result = originalDestroy.apply(this, args);
-			if (record) {
-				record.destroyResults.push(Promise.resolve(result).then(
-					() => ({ status: 'fulfilled' }),
-					(error) => ({ status: 'rejected', error })
-				));
-			}
-			return result;
-		}
-	});
-
-	return () => {
-		Object.defineProperty(prototype, 'promise', promiseDescriptor);
-		Object.defineProperty(prototype, 'destroy', destroyDescriptor);
-	};
-}
-`
-);
-
-await build({
-	configFile: false,
-	worker: { format: 'es' },
-	root: frontendRoot,
-	plugins: [svelte()],
-	resolve: {
-		conditions: ['browser', 'default']
-	},
-	build: {
-		write: true,
-		outDir: buildDir,
-		emptyOutDir: false,
-		assetsInlineLimit: 16_777_216,
-		lib: {
-			entry: entryFile,
-			formats: ['es'],
-			fileName: () => 'pdf-view-client.mjs'
-		},
-		sourcemap: false,
-		minify: false
-	},
-	logLevel: 'silent'
-});
-
-const env = setupPdfJsdomEnvironment('https://pdf-view.test');
-dom = env.dom;
-restoreJsdom = env.restore;
-const win = env.win;
-
-const bundleUrl = pathToFileURL(path.join(buildDir, 'pdf-view-client.mjs')).href;
-// Node 24 lacks newer typed-array codecs used by the browser build. Load the
-// installed PDF.js legacy compatibility layer, without replacing the component's API.
-await import('pdfjs-dist/legacy/build/pdf.mjs');
-const api = (await import(bundleUrl)) as PdfViewHarnessApi;
-
-async function waitUntil(
-	predicate: () => boolean,
-	description: string,
-	timeoutMs = 15_000
-): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	while (!predicate()) {
-		api.flushSync();
-		if (predicate()) return;
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) throw new Error(`Timed out waiting for ${description}`);
-		await new Promise<void>((resolve) => setTimeout(resolve, Math.min(10, remaining)));
-	}
-}
+test.after(() => harness.dispose());
+const { dom, win, api, taskPrototype, waitUntil } = harness;
 
 async function waitForTaskRecord(
 	records: LoadingTaskRecord[],
@@ -307,16 +104,6 @@ async function cleanupMounted(
 	await within(cleanup, 'PdfView cleanup', 5_000);
 }
 
-// Obtain and fully destroy a genuine public getDocument task before installing
-// the prototype observer used by the component lifecycle tests.
-const probe = api.createProbeTask(twoPages());
-const taskPrototype = Object.getPrototypeOf(probe) as object;
-try {
-	await within(probe.promise, 'the real PDF.js probe document to load');
-} finally {
-	await within(probe.destroy(), 'the real PDF.js probe task to be destroyed');
-}
-
 test('PdfView unmounts an in-flight real PDF.js task without late callbacks', async () => {
 	assert.ok(dom);
 	const target = dom.window.document.createElement('div');
@@ -328,7 +115,7 @@ test('PdfView unmounts an in-flight real PDF.js task without late callbacks', as
 	let instance: MountedPdfView | undefined;
 	let pendingUnmount: Promise<void> | undefined;
 	let observed = false;
-	const stopObserving = api.observePdfLoadingTasks(taskPrototype, (record) => {
+	const stopObserving = observePdfLoadingTasks(taskPrototype, (record) => {
 		if (observed) return;
 		observed = true;
 		taskSeen.resolve(record);
@@ -385,7 +172,7 @@ test('PdfView renders after loading, pauses and resumes with active, and destroy
 	let instance: MountedPdfView | undefined;
 	let pendingUnmount: Promise<void> | undefined;
 	let observed = false;
-	const stopObserving = api.observePdfLoadingTasks(taskPrototype, (record) => {
+	const stopObserving = observePdfLoadingTasks(taskPrototype, (record) => {
 		if (observed) return;
 		observed = true;
 		taskSeen.resolve(record);
@@ -469,7 +256,7 @@ test('keyed PdfView replacement retires the old real document and renders the ne
 	const pageCountSeen = deferred<number>();
 	let instance: MountedPdfView | undefined;
 	let pendingUnmount: Promise<void> | undefined;
-	const stopObserving = api.observePdfLoadingTasks(taskPrototype, (record) => records.push(record));
+	const stopObserving = observePdfLoadingTasks(taskPrototype, (record) => records.push(record));
 
 	try {
 		instance = api.mount(api.PdfViewHarness, {
@@ -547,7 +334,7 @@ test('rapid keyed replacements and unmount settle and destroy every observed rea
 	let pendingUnmount: Promise<void> | undefined;
 	let replaceOnNextTask = false;
 	let unmountOnFollowingTask = false;
-	const stopObserving = api.observePdfLoadingTasks(taskPrototype, (record) => {
+	const stopObserving = observePdfLoadingTasks(taskPrototype, (record) => {
 		records.push(record);
 		if (replaceOnNextTask && records.length === 2) {
 			replaceOnNextTask = false;
@@ -616,7 +403,7 @@ test('actual App keeps the published PDF when opening a replacement fails before
 	const records: LoadingTaskRecord[] = [];
 	let instance: unknown;
 	let pendingUnmount: Promise<void> | undefined;
-	const stopObserving = api.observePdfLoadingTasks(taskPrototype, (record) => records.push(record));
+	const stopObserving = observePdfLoadingTasks(taskPrototype, (record) => records.push(record));
 
 	try {
 		instance = api.mount(api.App, { target });

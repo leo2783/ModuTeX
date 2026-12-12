@@ -3,6 +3,7 @@
 	import limitations from '../../../../docs/user/KNOWN_LIMITATIONS.md?raw';
 	import { contentBlocks, inlineParts, releaseNotes, type ReleaseNote } from '../features/release-notes/content.ts';
 	import { text, type Language } from '../i18n/text.ts';
+	import '../styles/reading-page.css';
 
 	let { showLimitations = false, locale = 'zh-Hant' }: { showLimitations?: boolean; locale?: Language } = $props();
 	const t = (zh: string, en: string) => text(locale, zh, en);
@@ -53,8 +54,8 @@
 		{#if part.kind === 'code'}<code>{part.text}</code>{:else if part.kind === 'link'}<a href={part.href}>{part.text}</a>{:else}{part.text}{/if}
 	{/each}
 {/snippet}
-<main class="release-page" aria-labelledby="release-heading">
-	<aside aria-label={t('版本索引', 'Release index')}>
+<main class="release-page reading-page" aria-labelledby="release-heading">
+	<aside class="reading-nav" aria-label={t('版本索引', 'Release index')}>
 		<h2>{t('版本', 'Versions')}</h2>
 		{#each records as record, index (record.version)}
 			<a
@@ -99,138 +100,18 @@
 	</div>
 </main>
 <style>
-	.release-page {
-		flex: 1;
-		min-height: 0;
-		min-width: 0;
-		display: grid;
-		grid-template-columns: minmax(160px, 18fr) minmax(0, 82fr);
-		background: var(--surface);
-	}
-	aside {
-		padding: 24px 12px;
-		border-right: 1px solid var(--line);
-		overflow-y: auto;
-		overflow-x: hidden;
-		min-width: 0;
-	}
-	aside h2 {
-		font-size: 16px;
-		margin: 0 12px 16px;
-		overflow-wrap: anywhere;
-	}
-	aside a {
-		display: block;
-		padding: 10px 12px;
-		color: var(--ink);
-		text-decoration: none;
-		overflow-wrap: anywhere;
-		word-break: break-word;
-		line-height: 1.4;
-		border-radius: 4px;
-	}
-	aside a:hover {
-		background: var(--selection);
-	}
-	aside a:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: -1px;
-	}
-	aside [aria-current='page'] {
-		background: var(--selection);
-		color: var(--accent);
-		font-weight: 600;
-	}
-	.reading-pane {
-		min-width: 0;
-		max-width: 100%;
-		overflow-y: auto;
-		overflow-x: hidden;
-		padding: 40px clamp(20px, 5vw, 64px);
-		box-sizing: border-box;
-	}
-	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 16px;
-		border-bottom: 1px solid var(--line);
-		padding-bottom: 24px;
-		min-width: 0;
-	}
-	h1 {
-		font-size: 28px;
-		margin: 0;
-		font-weight: 600;
-		overflow-wrap: anywhere;
-		word-break: break-word;
-		min-width: 0;
-	}
-	h1:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 4px;
-	}
-	a { color: var(--accent); text-underline-offset: 3px; }
-	.version-heading {
-		display: flex;
-		align-items: baseline;
-		gap: 16px;
-		flex-wrap: wrap;
-		margin: 24px 0;
-		min-width: 0;
-	}
+	.release-page { grid-template-columns: minmax(160px, 18fr) minmax(0, 82fr); }
+	aside h2 { font-size: 16px; margin: 0 12px 16px; overflow-wrap: anywhere; }
+	.reading-pane { padding: 40px clamp(20px, 5vw, 64px); }
+	.version-heading { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin: 24px 0; min-width: 0; }
 	.version-heading h2 { margin: 0; font-size: 24px; overflow-wrap: anywhere; }
 	.version-heading h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 	.version-heading span { color: var(--muted); }
-	article {
-		max-width: 72ch;
-		min-width: 0;
-		line-height: 1.7;
-		overflow-wrap: anywhere;
-		word-break: break-word;
-	}
-	article h3 {
-		font-size: 19px;
-		margin: 28px 0 12px;
-		padding-top: 20px;
-		border-top: 1px solid var(--line);
-		overflow-wrap: anywhere;
-		word-break: break-word;
-	}
+	article { max-width: 72ch; min-width: 0; line-height: 1.7; overflow-wrap: anywhere; word-break: break-word; }
+	article h3 { font-size: 19px; margin: 28px 0 12px; padding-top: 20px; border-top: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; }
 	article li { margin-block: 8px; overflow-wrap: anywhere; word-break: break-word; }
-	.code-container {
-		max-width: 72ch;
-		min-width: 0;
-		margin: 16px 0;
-		border-radius: 4px;
-		overflow: hidden;
-	}
-	.code-block {
-		background: var(--canvas);
-		padding: 16px;
-		overflow-x: auto;
-		white-space: pre;
-		margin: 0;
-		max-width: 100%;
-		-webkit-overflow-scrolling: touch;
-	}
-	code { font: 0.95em Consolas, monospace; }
 	@media (max-width: 620px) {
-		.release-page { display: flex; flex-direction: column; }
-		aside {
-			flex: none;
-			display: flex;
-			gap: 6px;
-			flex-wrap: wrap;
-			padding: 12px 8px;
-			border-right: none;
-			border-bottom: 1px solid var(--line);
-			max-width: 100%;
-			box-sizing: border-box;
-		}
 		aside h2 { width: 100%; margin: 0 0 4px; }
-		aside a { padding: 8px 10px; font-size: 14px; }
 		.reading-pane { padding: 24px 16px; }
 	}
 </style>

@@ -69,96 +69,59 @@
 		return new GitCommandError('GIT_OPERATION_FAILED', 'The Git operation could not be completed.');
 	}
 
-	function errorTitle(code: string): string {
-		switch (code) {
-			case 'NOT_REPOSITORY':
-				return t('此資料夾尚未初始化 Git。', 'This folder is not a Git repository.');
-			case 'ALREADY_REPOSITORY':
-				return t('此資料夾已是 Git 儲存庫。', 'This folder is already a Git repository.');
-			case 'NO_HEAD':
-				return t('儲存庫尚無提交。', 'The repository has no commit yet.');
-			case 'NOTHING_TO_COMMIT':
-				return t('沒有已暫存的變更可提交。', 'There are no staged changes to commit.');
-			case 'UNRESOLVED_CONFLICTS':
-				return t('請先解決合併衝突。', 'Resolve merge conflicts first.');
-			case 'PATH_NOT_CHANGED':
-				return t('所選路徑已不再有 Git 變更。', 'The selected paths no longer have Git changes.');
-			case 'RENAME_REQUIRES_BOTH_PATHS':
-				return t('重新命名操作需要同時選取新舊路徑。', 'A rename operation requires both paths.');
-			case 'LINK_NOT_ALLOWED':
-				return t('Git 操作拒絕連結或重新解析路徑。', 'Git rejected a linked or reparse-point path.');
-			case 'PATH_OUTSIDE_WORKSPACE':
-				return t('Git 路徑超出目前工作區。', 'The Git path is outside this workspace.');
-			case 'STALE_WORKSPACE':
-			case 'WORKSPACE_CLOSED':
-				return t('工作區已關閉，請重新開啟。', 'The workspace is closed. Reopen it.');
-			case 'CANCELLED':
-				return t('Git 操作已取消。', 'The Git operation was cancelled.');
-			case 'OUTPUT_LIMIT_EXCEEDED':
-				return t('Git 輸出超過安全上限。', 'Git output exceeded its safe limit.');
-			case 'GIT_UNAVAILABLE':
-			case 'UNAVAILABLE':
-			case 'NOT_INSTALLED':
-				return t('目前無法使用 Git。', 'Git is unavailable.');
-			case 'UNSAFE_EXECUTABLE':
-				return t('Git 執行檔未通過安全檢查。', 'The Git executable failed a safety check.');
-			case 'UNSAFE_ENVIRONMENT':
-				return t('Git 執行環境未通過安全檢查。', 'The Git environment failed a safety check.');
-			case 'UNSUPPORTED_PLATFORM':
-				return t('此平台不支援 Git 整合。', 'Git integration is not supported on this platform.');
-			case 'INVALID_COMMIT_MESSAGE':
-				return t('提交訊息無效。', 'The commit message is invalid.');
-			case 'INVALID_USER_NAME':
-				return t('Git 使用者名稱設定無效。', 'The configured Git user name is invalid.');
-			case 'COMMAND_FAILED':
-				return t('Git 指令失敗。', 'The Git command failed.');
-			default:
-				return t('Git 操作失敗。', 'The Git operation failed.');
-		}
-	}
-
-	function availabilityText(reason: GitUnavailableReason): string {
-		switch (reason) {
-			case 'NOT_INSTALLED':
-				return t('找不到 Git。編輯、儲存與編譯仍可使用。', 'Git is not installed. Editing, saving, and compiling remain available.');
-			case 'UNSUPPORTED_PLATFORM':
-				return t('此平台不支援 Git 整合。編輯、儲存與編譯仍可使用。', 'Git integration is unsupported on this platform. Editing, saving, and compiling remain available.');
-			case 'UNSAFE_EXECUTABLE':
-				return t('Git 執行檔未通過安全檢查。編輯、儲存與編譯仍可使用。', 'The Git executable failed a safety check. Editing, saving, and compiling remain available.');
-			case 'UNSAFE_ENVIRONMENT':
-				return t('Git 執行環境未通過安全檢查。編輯、儲存與編譯仍可使用。', 'The Git environment failed a safety check. Editing, saving, and compiling remain available.');
-		}
-	}
-
-	function statusText(code: GitStatusCode): string {
-		switch (code) {
-			case 'UNCHANGED': return t('未變更', 'Unchanged');
-			case 'MODIFIED': return t('已修改', 'Modified');
-			case 'TYPE_CHANGED': return t('類型變更', 'Type changed');
-			case 'ADDED': return t('新增', 'Added');
-			case 'DELETED': return t('已刪除', 'Deleted');
-			case 'RENAMED': return t('已重新命名', 'Renamed');
-			case 'COPIED': return t('已複製', 'Copied');
-			case 'UNMERGED': return t('衝突', 'Unmerged');
-			case 'UNTRACKED': return t('未追蹤', 'Untracked');
-		}
-	}
-
-	function operationText(operation: GitOperation): string {
-		switch (operation) {
-			case 'initialize': return t('正在初始化 Git…', 'Initializing Git…');
-			case 'stage': return t('正在暫存所選變更…', 'Staging selected changes…');
-			case 'stage-all': return t('正在暫存所有變更…', 'Staging all changes…');
-			case 'unstage': return t('正在取消暫存所選變更…', 'Unstaging selected changes…');
-			case 'unstage-all': return t('正在取消所有暫存…', 'Unstaging all changes…');
-			case 'discard': return t('正在等待主機確認並捨棄變更…', 'Waiting for host confirmation and discarding changes…');
-			case 'diff': return t('正在讀取 Git 差異…', 'Reading Git diff…');
-			case 'log': return t('正在讀取 Git 紀錄…', 'Reading Git log…');
-			case 'show': return t('正在讀取 HEAD…', 'Reading HEAD…');
-			case 'commit': return t('正在提交變更…', 'Committing changes…');
-			case 'username': return t('正在讀取 Git 使用者名稱…', 'Reading Git user name…');
-		}
-	}
+	const ERROR_TITLES: Record<string, readonly [string, string]> = {
+		NOT_REPOSITORY: ['此資料夾尚未初始化 Git。', 'This folder is not a Git repository.'],
+		ALREADY_REPOSITORY: ['此資料夾已是 Git 儲存庫。', 'This folder is already a Git repository.'],
+		NO_HEAD: ['儲存庫尚無提交。', 'The repository has no commit yet.'],
+		NOTHING_TO_COMMIT: ['沒有已暫存的變更可提交。', 'There are no staged changes to commit.'],
+		UNRESOLVED_CONFLICTS: ['請先解決合併衝突。', 'Resolve merge conflicts first.'],
+		PATH_NOT_CHANGED: ['所選路徑已不再有 Git 變更。', 'The selected paths no longer have Git changes.'],
+		RENAME_REQUIRES_BOTH_PATHS: ['重新命名操作需要同時選取新舊路徑。', 'A rename operation requires both paths.'],
+		LINK_NOT_ALLOWED: ['Git 操作拒絕連結或重新解析路徑。', 'Git rejected a linked or reparse-point path.'],
+		PATH_OUTSIDE_WORKSPACE: ['Git 路徑超出目前工作區。', 'The Git path is outside this workspace.'],
+		STALE_WORKSPACE: ['工作區已關閉，請重新開啟。', 'The workspace is closed. Reopen it.'],
+		WORKSPACE_CLOSED: ['工作區已關閉，請重新開啟。', 'The workspace is closed. Reopen it.'],
+		CANCELLED: ['Git 操作已取消。', 'The Git operation was cancelled.'],
+		OUTPUT_LIMIT_EXCEEDED: ['Git 輸出超過安全上限。', 'Git output exceeded its safe limit.'],
+		GIT_UNAVAILABLE: ['目前無法使用 Git。', 'Git is unavailable.'],
+		UNAVAILABLE: ['目前無法使用 Git。', 'Git is unavailable.'],
+		NOT_INSTALLED: ['目前無法使用 Git。', 'Git is unavailable.'],
+		UNSAFE_EXECUTABLE: ['Git 執行檔未通過安全檢查。', 'The Git executable failed a safety check.'],
+		UNSAFE_ENVIRONMENT: ['Git 執行環境未通過安全檢查。', 'The Git environment failed a safety check.'],
+		UNSUPPORTED_PLATFORM: ['此平台不支援 Git 整合。', 'Git integration is not supported on this platform.'],
+		INVALID_COMMIT_MESSAGE: ['提交訊息無效。', 'The commit message is invalid.'],
+		INVALID_USER_NAME: ['Git 使用者名稱設定無效。', 'The configured Git user name is invalid.'],
+		COMMAND_FAILED: ['Git 指令失敗。', 'The Git command failed.']
+	};
+	const AVAILABILITY_TEXT: Record<GitUnavailableReason, readonly [string, string]> = {
+		NOT_INSTALLED: ['找不到 Git。編輯、儲存與編譯仍可使用。', 'Git is not installed. Editing, saving, and compiling remain available.'],
+		UNSUPPORTED_PLATFORM: ['此平台不支援 Git 整合。編輯、儲存與編譯仍可使用。', 'Git integration is unsupported on this platform. Editing, saving, and compiling remain available.'],
+		UNSAFE_EXECUTABLE: ['Git 執行檔未通過安全檢查。編輯、儲存與編譯仍可使用。', 'The Git executable failed a safety check. Editing, saving, and compiling remain available.'],
+		UNSAFE_ENVIRONMENT: ['Git 執行環境未通過安全檢查。編輯、儲存與編譯仍可使用。', 'The Git environment failed a safety check. Editing, saving, and compiling remain available.']
+	};
+	const STATUS_TEXT: Record<GitStatusCode, readonly [string, string]> = {
+		UNCHANGED: ['未變更', 'Unchanged'], MODIFIED: ['已修改', 'Modified'], TYPE_CHANGED: ['類型變更', 'Type changed'],
+		ADDED: ['新增', 'Added'], DELETED: ['已刪除', 'Deleted'], RENAMED: ['已重新命名', 'Renamed'],
+		COPIED: ['已複製', 'Copied'], UNMERGED: ['衝突', 'Unmerged'], UNTRACKED: ['未追蹤', 'Untracked']
+	};
+	const OPERATION_TEXT: Record<GitOperation, readonly [string, string]> = {
+		initialize: ['正在初始化 Git…', 'Initializing Git…'],
+		stage: ['正在暫存所選變更…', 'Staging selected changes…'],
+		'stage-all': ['正在暫存所有變更…', 'Staging all changes…'],
+		unstage: ['正在取消暫存所選變更…', 'Unstaging selected changes…'],
+		'unstage-all': ['正在取消所有暫存…', 'Unstaging all changes…'],
+		discard: ['正在等待主機確認並捨棄變更…', 'Waiting for host confirmation and discarding changes…'],
+		diff: ['正在讀取 Git 差異…', 'Reading Git diff…'],
+		log: ['正在讀取 Git 紀錄…', 'Reading Git log…'],
+		show: ['正在讀取 HEAD…', 'Reading HEAD…'],
+		commit: ['正在提交變更…', 'Committing changes…'],
+		username: ['正在讀取 Git 使用者名稱…', 'Reading Git user name…']
+	};
+	const tPair = (pair: readonly [string, string]) => t(pair[0], pair[1]);
+	const errorTitle = (code: string) => tPair(ERROR_TITLES[code] ?? ['Git 操作失敗。', 'The Git operation failed.']);
+	const availabilityText = (reason: GitUnavailableReason) => tPair(AVAILABILITY_TEXT[reason]);
+	const statusText = (code: GitStatusCode) => tPair(STATUS_TEXT[code]);
+	const operationText = (operation: GitOperation) => tPair(OPERATION_TEXT[operation]);
 
 	async function readStatus(port: TauriGitAdapter, owner: string, epoch: number): Promise<void> {
 		try {
@@ -315,45 +278,25 @@
 		});
 	}
 
-	async function stageSelected(): Promise<void> {
-		const paths = pathsForSelected('stage');
-		if (!paths.length) return;
-		await withBusy('stage', async (port, owner, epoch) => {
-			await port.stage(owner, paths);
+	async function runStageOp(
+		operation: GitOperation,
+		paths: string[] | null,
+		fn: (port: TauriGitAdapter, owner: string, target: string[]) => Promise<void>,
+		doneNotice: readonly [string, string]
+	): Promise<void> {
+		if (paths !== null && !paths.length) return;
+		await withBusy(operation, async (port, owner, epoch) => {
+			await fn(port, owner, paths ?? []);
 			if (!isCurrent(owner, epoch)) return;
-			notice = t('所選變更已暫存。', 'Selected changes staged.');
+			notice = tPair(doneNotice);
 			await refreshStatusAfterChange(port, owner, epoch);
 		});
 	}
 
-	async function stageAll(): Promise<void> {
-		await withBusy('stage-all', async (port, owner, epoch) => {
-			await port.stage(owner, []);
-			if (!isCurrent(owner, epoch)) return;
-			notice = t('所有變更已暫存。', 'All changes staged.');
-			await refreshStatusAfterChange(port, owner, epoch);
-		});
-	}
-
-	async function unstageSelected(): Promise<void> {
-		const paths = pathsForSelected('unstage');
-		if (!paths.length) return;
-		await withBusy('unstage', async (port, owner, epoch) => {
-			await port.unstage(owner, paths);
-			if (!isCurrent(owner, epoch)) return;
-			notice = t('所選暫存變更已取消。', 'Selected changes unstaged.');
-			await refreshStatusAfterChange(port, owner, epoch);
-		});
-	}
-
-	async function unstageAll(): Promise<void> {
-		await withBusy('unstage-all', async (port, owner, epoch) => {
-			await port.unstage(owner, []);
-			if (!isCurrent(owner, epoch)) return;
-			notice = t('所有暫存變更已取消。', 'All changes unstaged.');
-			await refreshStatusAfterChange(port, owner, epoch);
-		});
-	}
+	const stageSelected = () => runStageOp('stage', pathsForSelected('stage'), (p, o, list) => p.stage(o, list), ['所選變更已暫存。', 'Selected changes staged.']);
+	const stageAll = () => runStageOp('stage-all', null, (p, o, list) => p.stage(o, list), ['所有變更已暫存。', 'All changes staged.']);
+	const unstageSelected = () => runStageOp('unstage', pathsForSelected('unstage'), (p, o, list) => p.unstage(o, list), ['所選暫存變更已取消。', 'Selected changes unstaged.']);
+	const unstageAll = () => runStageOp('unstage-all', null, (p, o, list) => p.unstage(o, list), ['所有暫存變更已取消。', 'All changes unstaged.']);
 
 	async function discardSelected(): Promise<void> {
 		const paths = pathsForSelected('discard');

@@ -33,6 +33,21 @@ test('unsupported and incomplete preambles cannot be partially migrated', () => 
 	}
 });
 
+test('managed Chinese preparation is idempotent across standard classes, line endings and BMP/astral Han', () => {
+	for (const cls of ['article', 'book', 'report']) {
+		for (const eol of ['\n', '\r', '\r\n']) {
+			for (const han of ['葳', '𠀀']) {
+				const text = ['\\documentclass{' + cls + '}', '% ' + han, '\\begin{document}', han, '\\end{document}'].join(eol);
+				const source = SourceDocument.open(new TextEncoder().encode(text));
+				const patches = planDefaultBilingualPatches(source);
+				const updated = source.apply({ expectedVersion: 0, patches }).document;
+				assert.equal(updated.read(), text.replace('\\begin{document}', BILINGUAL_PREAMBLE + eol + '\\begin{document}'));
+				assert.deepEqual(planDefaultBilingualPatches(updated), []);
+			}
+		}
+	}
+});
+
 test('managed compilation prepares an existing standard document containing Chinese without a settings action', () => {
 	const source = SourceDocument.open(new TextEncoder().encode('\\documentclass{article}\r\n\\usepackage{amsmath}\r\n\\begin{document}\r\n\\begin{abstract}我25000\\end{abstract}\r\nEnglish 葳\\end{document}'));
 	const patches = planDefaultBilingualPatches(source);

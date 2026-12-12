@@ -12,21 +12,19 @@ export type ParserReply =
 /** Executes only inside a worker; source bytes are owned here after initialization. */
 export class ParserEngine {
 	private source: SourceDocument | null = null;
-	private documentId = '';
-	private version = -1;
+
 	handle(request: ParserRequest): ParserReply {
 		try {
 			if (!Number.isSafeInteger(request.seq) || request.seq < 1 || typeof request.documentId !== 'string' ||
 				!request.documentId || request.documentId.length > 128 || !Number.isSafeInteger(request.version) || request.version < 0) throw new Error('REQUEST');
 			if (request.kind === 'reset') {
 				if (!(request.bytes instanceof Uint8Array) || !(request.bytes.buffer instanceof ArrayBuffer) || request.bytes.byteLength > 5 * 1024 * 1024 ||
-					(request.documentId === this.documentId && request.version < this.version)) throw new Error('REQUEST');
-				const next = SourceDocument.openAt(request.bytes, request.documentId, request.version);
-				this.source = next; this.documentId = request.documentId; this.version = request.version;
+					(this.source && request.documentId === this.source.documentId && request.version < this.source.version)) throw new Error('REQUEST');
+				this.source = SourceDocument.openAt(request.bytes, request.documentId, request.version);
 			} else {
-				if (!this.source || request.documentId !== this.documentId) throw new Error('STALE');
+				if (!this.source || request.documentId !== this.source.documentId) throw new Error('STALE');
 				if (request.kind === 'patch') {
-					if (request.expectedVersion !== this.version || !Array.isArray(request.patches) || request.patches.length > 256) throw new Error('STALE');
+					if (request.expectedVersion !== this.source.version || !Array.isArray(request.patches) || request.patches.length > 256) throw new Error('STALE');
 					let inserted = 0;
 					for (const patch of request.patches) {
 						if (typeof patch.insert !== 'string') throw new Error('REQUEST');
@@ -34,10 +32,10 @@ export class ParserEngine {
 					}
 					if (inserted > 5 * 1024 * 1024) throw new Error('LIMIT');
 					const next = this.source.apply({ expectedVersion: this.source.version, patches: request.patches }).document;
-					if (next.byteLength > 5 * 1024 * 1024 || request.version !== this.version + (next === this.source ? 0 : 1)) throw new Error('VERSION');
-					this.source = next; this.version = request.version;
+					if (next.byteLength > 5 * 1024 * 1024 || request.version !== next.version) throw new Error('VERSION');
+					this.source = next;
 				} else if (request.kind === 'parse') {
-					if (request.version !== this.version) throw new Error('STALE');
+					if (request.version !== this.source.version) throw new Error('STALE');
 					const source = this.source;
 					return { kind: 'projection', seq: request.seq, projection: parseSource(source) };
 				} else throw new Error('REQUEST');

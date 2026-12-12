@@ -4,21 +4,18 @@ use crate::schemas::protocol::{Engine, ImageBatch, ManagedImage};
 use crate::state::recent::HistoryPersistenceStatus;
 use std::fs;
 use std::sync::mpsc;
-use uuid::Uuid;
+use crate::test_support::{doc_id, doc_ver, owner, rel, ts, TempTestDir};
 
 struct TempWorkspace {
+    _guard: TempTestDir,
     base: PathBuf,
 }
 
 impl TempWorkspace {
     fn new(tag: &str) -> Self {
-        let base = std::env::temp_dir().join(format!(
-            "modutex-g2-fs-{tag}-{}-{}",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        fs::create_dir_all(&base).expect("create temp base");
-        Self { base }
+        let guard = TempTestDir::new(&format!("g2-fs-{tag}"));
+        let base = guard.0.clone();
+        Self { _guard: guard, base }
     }
 
     fn service(&self, drain_timeout: Duration) -> FilesystemService {
@@ -31,32 +28,6 @@ impl TempWorkspace {
             drain_timeout,
         )
     }
-}
-
-impl Drop for TempWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
-    }
-}
-
-fn owner(label: &str) -> OwnerId {
-    OwnerId::from_label(label).expect("owner")
-}
-
-fn ts(v: u64) -> Timestamp {
-    Timestamp::new(v).expect("timestamp")
-}
-
-fn doc_id(s: &str) -> DocumentId {
-    DocumentId::parse(s).expect("doc id")
-}
-
-fn doc_ver(v: u64) -> DocumentVersion {
-    DocumentVersion::new(v).expect("doc ver")
-}
-
-fn rel(s: &str) -> RelativePath {
-    RelativePath::parse(s).expect("rel path")
 }
 
 fn png_bytes() -> Vec<u8> {

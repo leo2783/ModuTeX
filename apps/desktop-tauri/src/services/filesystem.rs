@@ -1421,7 +1421,7 @@ pub(crate) struct CompileInputLimits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CompileInputFile {
     pub(crate) path: RelativePath,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) revision: Revision,
 }
 
@@ -1448,9 +1448,9 @@ pub(crate) enum CompileOutputKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CompileOutputFile {
+pub(crate) struct CompileOutputFile<'a> {
     pub(crate) path: RelativePath,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: &'a [u8],
     pub(crate) kind: CompileOutputKind,
 }
 
@@ -1579,6 +1579,17 @@ impl CompileLeaseTicket {
             .create_task_drain_handle(&slot, Arc::new(|_| ()), self.task_id)
     }
 
+    fn verify_result(&self, result: CompileResult) -> Result<CompileResult, FilesystemError> {
+        self.service.verify_compile_result(
+            &self.owner,
+            &self.identity,
+            self.generation,
+            &self.slot,
+            self.task_id,
+            result,
+        )
+    }
+
     /// Releases a Draft compile task only after its complete captured input
     /// snapshot and the returned compile identity have been revalidated.
     pub(crate) fn settle_with_snapshot(
@@ -1586,23 +1597,12 @@ impl CompileLeaseTicket {
         result: CompileResult,
         snapshot: &CompileInputSnapshot,
     ) -> Result<CompileResult, FilesystemError> {
-        let validation = match self.service.validate_compile_snapshot(&self, snapshot) {
-            Ok(()) => self.service.verify_compile_result(
-                &self.owner,
-                &self.identity,
-                self.generation,
-                &self.slot,
-                self.task_id,
-                result,
-            ),
-            Err(error) => Err(error),
-        };
+        let validation = self
+            .service
+            .validate_compile_snapshot(&self, snapshot)
+            .and_then(|()| self.verify_result(result));
         let cleanup = self.release_after_native_settlement();
-        match (validation, cleanup) {
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-            (Ok(result), Ok(())) => Ok(result),
-        }
+        validation.and_then(|r| cleanup.map(|()| r))
     }
 
     /// Releases a completed metadata-only Draft frame after the saved input
@@ -1614,11 +1614,7 @@ impl CompileLeaseTicket {
     ) -> Result<(), FilesystemError> {
         let validation = self.service.validate_compile_snapshot(&self, snapshot);
         let cleanup = self.release_after_native_settlement();
-        match (validation, cleanup) {
-            (Err(error), _) => Err(error),
-            (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
-        }
+        validation.and(cleanup)
     }
 
     fn release_after_native_settlement(&mut self) -> Result<(), FilesystemError> {
@@ -1638,14 +1634,7 @@ impl CompileLeaseTicket {
     }
 
     pub fn settle(mut self, result: CompileResult) -> Result<CompileResult, FilesystemError> {
-        let validated = self.service.verify_compile_result(
-            &self.owner,
-            &self.identity,
-            self.generation,
-            &self.slot,
-            self.task_id,
-            result,
-        )?;
+        let validated = self.verify_result(result)?;
         let release_handle = !self.handle_released;
         self.handle_released = true;
         let _ = self.service.complete_task_drain_internal(
@@ -1667,14 +1656,7 @@ impl CompileLeaseTicket {
     where
         F: FnOnce() -> Result<(), String>,
     {
-        let validated = self.service.verify_compile_result(
-            &self.owner,
-            &self.identity,
-            self.generation,
-            &self.slot,
-            self.task_id,
-            result,
-        )?;
+        let validated = self.verify_result(result)?;
         let release_handle = !self.handle_released;
         self.handle_released = true;
         self.service.drain_task_with_proof_internal(
@@ -2151,18 +2133,72 @@ impl FilesystemService {
         }
     }
 
+    fn active_slot_checked(
+        &self,
+        owner: &OwnerId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Arc<WorkspaceSlot>, FilesystemError> {
+        let state = self.lock_state();
+        let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
+        if slot.lock().revoked {
+            return Err(FilesystemError::SessionClosed);
+        }
+        Ok(slot)
+    }
+
+    fn allocate_task_slot(
+        &self,
+        owner: &OwnerId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<(Arc<WorkspaceSlot>, u64), FilesystemError> {
+        let mut state = self.lock_state();
+        let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
+        let task_id = state.next_task_id;
+        state.next_task_id = task_id
+            .checked_add(1)
+            .ok_or(FilesystemError::ResourceExhausted)?;
+        Ok((slot, task_id))
+    }
+
+    fn ensure_task_capacity_and_lease(
+        &self,
+        slot_state: &mut SlotState,
+        owner: &OwnerId,
+        workspace_id: &WorkspaceId,
+        generation: SessionGeneration,
+        kind: LeaseKind,
+    ) -> Result<LeaseGuard, FilesystemError> {
+        if slot_state.revoked {
+            return Err(FilesystemError::SessionClosed);
+        }
+        if slot_state.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
+            if let Some((&drained_id, _)) = slot_state.tasks.iter().find(|(_, task)| {
+                task.drained.load(Ordering::Acquire)
+                    && task.lease.is_none()
+                    && task.cancel_failed.is_none()
+            }) {
+                slot_state.tasks.remove(&drained_id);
+            }
+        }
+        if slot_state.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
+            return Err(FilesystemError::ResourceExhausted);
+        }
+        let _ = self.shared.registry.get(owner, workspace_id)?;
+        Ok(self.shared.coordinator.try_acquire(
+            owner,
+            workspace_id,
+            Some(generation),
+            kind,
+            None,
+        )?)
+    }
+
     pub fn workspace_generation(
         &self,
         owner: &OwnerId,
         workspace_id: &WorkspaceId,
     ) -> Result<SessionGeneration, FilesystemError> {
-        let state = self.lock_state();
-        let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
-        let slot_guard = slot.lock();
-        if slot_guard.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
-        Ok(slot.generation)
+        Ok(self.active_slot_checked(owner, workspace_id)?.generation)
     }
 
     pub fn workspace_info(
@@ -2170,12 +2206,7 @@ impl FilesystemService {
         owner: &OwnerId,
         workspace_id: &WorkspaceId,
     ) -> Result<(WorkspaceKind, WorkspaceInfo), FilesystemError> {
-        let state = self.lock_state();
-        let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
-        let slot_guard = slot.lock();
-        if slot_guard.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
+        let slot = self.active_slot_checked(owner, workspace_id)?;
         Ok((slot.kind, slot.info.clone()))
     }
 
@@ -2184,13 +2215,10 @@ impl FilesystemService {
         owner: &OwnerId,
         workspace_id: &WorkspaceId,
     ) -> Result<PathBuf, FilesystemError> {
-        let state = self.lock_state();
-        let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
-        let slot_guard = slot.lock();
-        if slot_guard.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
-        Ok(slot.canonical_root.clone())
+        Ok(self
+            .active_slot_checked(owner, workspace_id)?
+            .canonical_root
+            .clone())
     }
 
     /// Run a workspace configuration transaction under the same save lease used
@@ -2841,40 +2869,15 @@ impl FilesystemService {
         workspace_id: &WorkspaceId,
         kind: LeaseKind,
     ) -> Result<GitWorkspaceLease, FilesystemError> {
-        let (slot, task_id) = {
-            let mut state = self.lock_state();
-            let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
-            let task_id = state.next_task_id;
-            state.next_task_id = task_id
-                .checked_add(1)
-                .ok_or(FilesystemError::ResourceExhausted)?;
-            (slot, task_id)
-        };
-
+        let (slot, task_id) = self.allocate_task_slot(owner, workspace_id)?;
         slot.trusted_root.verify_alive()?;
         let mut slot_state = slot.lock();
-        if slot_state.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
-        if slot_state.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            if let Some((&drained_id, _)) = slot_state.tasks.iter().find(|(_, task)| {
-                task.drained.load(Ordering::Acquire)
-                    && task.lease.is_none()
-                    && task.cancel_failed.is_none()
-            }) {
-                slot_state.tasks.remove(&drained_id);
-            }
-        }
-        if slot_state.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            return Err(FilesystemError::ResourceExhausted);
-        }
-        let _ = self.shared.registry.get(owner, workspace_id)?;
-        let lease = self.shared.coordinator.try_acquire(
+        let lease = self.ensure_task_capacity_and_lease(
+            &mut slot_state,
             owner,
             workspace_id,
-            Some(slot.generation),
+            slot.generation,
             kind,
-            None,
         )?;
 
         let cancellation = Arc::new(AtomicBool::new(false));
@@ -2928,39 +2931,16 @@ impl FilesystemService {
         sink: WatchSink,
         on_cancel: SubSystemCanceller,
     ) -> Result<WatchSubscription, FilesystemError> {
-        let (slot, task_id) = {
-            let mut state = self.lock_state();
-            let slot = self.lookup_active_slot_locked(&state, owner, workspace_id, None)?;
-            let task_id = state.next_task_id;
-            state.next_task_id = state
-                .next_task_id
-                .checked_add(1)
-                .ok_or(FilesystemError::ResourceExhausted)?;
-            (slot, task_id)
-        };
+        let (slot, task_id) = self.allocate_task_slot(owner, workspace_id)?;
         slot.trusted_root.verify_alive()?;
         let drained = Arc::new(AtomicBool::new(false));
         let mut slot_guard = slot.lock();
-        if slot_guard.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
-        if slot_guard.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            if let Some((&drained_id, _)) = slot_guard.tasks.iter().find(|(_, t)| {
-                t.drained.load(Ordering::Acquire) && t.lease.is_none() && t.cancel_failed.is_none()
-            }) {
-                slot_guard.tasks.remove(&drained_id);
-            }
-        }
-        if slot_guard.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            return Err(FilesystemError::ResourceExhausted);
-        }
-        let _ = self.shared.registry.get(owner, workspace_id)?;
-        let lease = self.shared.coordinator.try_acquire(
+        let lease = self.ensure_task_capacity_and_lease(
+            &mut slot_guard,
             owner,
             workspace_id,
-            Some(slot.generation),
+            slot.generation,
             LeaseKind::Watch,
-            None,
         )?;
         slot_guard.tasks.insert(
             task_id,
@@ -3103,38 +3083,14 @@ impl FilesystemService {
         overlay: Option<&CompileSourceOverlay<'_>>,
         on_cancel: SubSystemCanceller,
     ) -> Result<CompileLeaseTicket, FilesystemError> {
-        let (slot, task_id) = {
-            let mut state = self.lock_state();
-            let slot =
-                self.lookup_active_slot_locked(&state, owner, &request.workspace_id, None)?;
-            let task_id = state.next_task_id;
-            state.next_task_id = state
-                .next_task_id
-                .checked_add(1)
-                .ok_or(FilesystemError::ResourceExhausted)?;
-            (slot, task_id)
-        };
+        let (slot, task_id) = self.allocate_task_slot(owner, &request.workspace_id)?;
         let mut slot_guard = slot.lock();
-        if slot_guard.revoked {
-            return Err(FilesystemError::SessionClosed);
-        }
-        if slot_guard.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            if let Some((&drained_id, _)) = slot_guard.tasks.iter().find(|(_, t)| {
-                t.drained.load(Ordering::Acquire) && t.lease.is_none() && t.cancel_failed.is_none()
-            }) {
-                slot_guard.tasks.remove(&drained_id);
-            }
-        }
-        if slot_guard.tasks.len() >= MAX_TASKS_PER_WORKSPACE {
-            return Err(FilesystemError::ResourceExhausted);
-        }
-        let _ = self.shared.registry.get(owner, &request.workspace_id)?;
-        let lease = self.shared.coordinator.try_acquire(
+        let lease = self.ensure_task_capacity_and_lease(
+            &mut slot_guard,
             owner,
             &request.workspace_id,
-            Some(slot.generation),
+            slot.generation,
             LeaseKind::Compile,
-            None,
         )?;
         let read_out = slot.trusted_root.read_file(&request.entry_path)?;
         if read_out.revision != request.saved_revision {
@@ -3303,7 +3259,7 @@ impl FilesystemService {
             }
             files.push(CompileInputFile {
                 path: entry.path.clone(),
-                bytes: read.bytes,
+                bytes: Arc::new(read.bytes),
                 revision: read.revision,
             });
         }
@@ -3367,35 +3323,39 @@ impl FilesystemService {
             });
         }
 
+        let expected_by_path: HashMap<&RelativePath, &CompileInputFile> = snapshot
+            .files
+            .iter()
+            .map(|file| (&file.path, file))
+            .collect();
         let mut total_bytes = 0usize;
         for entry in entries.iter().filter(|entry| entry.kind == FileKind::File) {
-            let expected = snapshot
-                .files
-                .iter()
-                .find(|file| file.path == entry.path)
-                .ok_or(FilesystemError::RevisionConflict {
+            let expected = expected_by_path.get(&entry.path).copied().ok_or(
+                FilesystemError::RevisionConflict {
                     expected: None,
                     actual: None,
-                })?;
+                },
+            )?;
             let remaining = limits.max_total_bytes - total_bytes;
             let file_limit = limits.max_file_bytes.min(remaining);
-            let read = match slot.trusted_root.read_file_bounded(&entry.path, file_limit) {
-                Ok(read) => read,
+            let digest = match slot.trusted_root.hash_file_bounded(&entry.path, file_limit) {
+                Ok(digest) => digest,
                 Err(FsError::FileTooLarge { .. }) if file_limit < limits.max_file_bytes => {
                     return Err(FilesystemError::TreeTooLarge);
                 }
                 Err(error) => return Err(FilesystemError::from(error)),
             };
+            let file_len = usize::try_from(digest.len).map_err(|_| FilesystemError::TreeTooLarge)?;
             total_bytes = total_bytes
-                .checked_add(read.bytes.len())
+                .checked_add(file_len)
                 .ok_or(FilesystemError::TreeTooLarge)?;
             if total_bytes > limits.max_total_bytes {
                 return Err(FilesystemError::TreeTooLarge);
             }
-            if read.revision != expected.revision || read.bytes != expected.bytes {
+            if digest.revision != expected.revision || file_len != expected.bytes.len() {
                 return Err(FilesystemError::RevisionConflict {
                     expected: Some(expected.revision.clone()),
-                    actual: Some(read.revision),
+                    actual: Some(digest.revision),
                 });
             }
         }
@@ -3406,7 +3366,7 @@ impl FilesystemService {
     pub(crate) fn commit_compile_outputs<F>(
         &self,
         ticket: &CompileLeaseTicket,
-        outputs: &[CompileOutputFile],
+        outputs: &[CompileOutputFile<'_>],
         is_cancelled: F,
     ) -> Result<(), FilesystemError>
     where
@@ -3419,7 +3379,7 @@ impl FilesystemService {
     pub(crate) fn commit_compile_outputs_with_hook<F, H>(
         &self,
         ticket: &CompileLeaseTicket,
-        outputs: &[CompileOutputFile],
+        outputs: &[CompileOutputFile<'_>],
         is_cancelled: F,
         before_write: H,
     ) -> Result<(), FilesystemError>
@@ -3433,7 +3393,7 @@ impl FilesystemService {
     fn commit_compile_outputs_inner<F, H>(
         &self,
         ticket: &CompileLeaseTicket,
-        outputs: &[CompileOutputFile],
+        outputs: &[CompileOutputFile<'_>],
         is_cancelled: F,
         mut before_write: H,
     ) -> Result<(), FilesystemError>
@@ -3476,7 +3436,7 @@ impl FilesystemService {
                             "PDF output must use a .pdf path".to_owned(),
                         ));
                     }
-                    validate_pdf(&output.bytes)?;
+                    validate_pdf(output.bytes)?;
                 }
                 CompileOutputKind::Log => {
                     if !path.to_ascii_lowercase().ends_with(".log") {
@@ -3555,7 +3515,7 @@ impl FilesystemService {
             let expected = prior.as_ref().map(|item| &item.revision);
             match slot
                 .trusted_root
-                .write_file(&output.path, &output.bytes, expected)
+                .write_file(&output.path, output.bytes, expected)
             {
                 Ok(written) => {
                     committed.push(CompileOutputPrior {

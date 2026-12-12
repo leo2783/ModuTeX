@@ -24,7 +24,7 @@ test('ParserClient transfers a 5 MiB reset while its authoritative BOM/CRLF byte
 		},
 		terminate: () => worker.terminate()
 	};
-	worker.on('message', (data: ParserReply) => transport.onmessage?.({ data } as MessageEvent<ParserReply>));
+	worker.on('message', (data: ParserReply) => transport.onmessage?.(new MessageEvent('message', { data })));
 	worker.on('error', error => reject(error));
 	const client = new ParserClient(transport, source, resolve, () => reject(new Error('Worker failed')));
 	try {
@@ -33,8 +33,18 @@ test('ParserClient transfers a 5 MiB reset while its authoritative BOM/CRLF byte
 		assert.deepEqual(source.toBytes(), input); assert.equal(input.byteLength, 5 * 1024 * 1024);
 	} finally { client.dispose(); await worker.terminate(); }
 });
-function ask(worker: Worker, request: ParserRequest): Promise<ParserReply> {
-	return new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); worker.postMessage(request); });
+function workerErrorEvent(error: unknown): ErrorEvent {
+	return Object.assign(new Event('error', { cancelable: true }), {
+		error, message: error instanceof Error ? error.message : String(error),
+		filename: '', lineno: 0, colno: 0
+	});
+}
+
+async function ask(worker: Worker, request: ParserRequest): Promise<ParserReply> {
+	const reply = once(worker, 'message');
+	worker.postMessage(request);
+	const [message] = await reply;
+	return message;
 }
 
 test('real parser worker accepts 5 MiB, applies a bounded patch, and keeps current source after oversized reset', { timeout: 30_000 }, async () => {
@@ -81,8 +91,8 @@ test('real worker backpressure resyncs only the latest snapshot and teardown rel
 		postMessage(request, transfer) { if (request.kind === 'reset') resets++; worker.postMessage(request, transfer as ArrayBuffer[]); },
 		terminate() { return worker.terminate(); }
 	};
-	worker.on('message', (data: ParserReply) => transport.onmessage?.({ data } as MessageEvent<ParserReply>));
-	worker.on('error', (error) => transport.onerror?.(error as unknown as ErrorEvent));
+	worker.on('message', (data: ParserReply) => transport.onmessage?.(new MessageEvent('message', { data })));
+	worker.on('error', (error) => transport.onerror?.(workerErrorEvent(error)));
 	let source = SourceDocument.open(bytes('\\section{A}\n' + 'body '.repeat(20000)));
 	let resolveProjection!: (projection: SourceProjection) => void;
 	let rejectProjection!: (error: Error) => void;
@@ -120,8 +130,8 @@ test('a genuinely stalled parser thread times out once, releases handlers and ig
 		postMessage(request, transfer) { sent++; worker.postMessage(request, transfer as ArrayBuffer[]); },
 		terminate() { terminated++; return worker.terminate(); }
 	};
-	worker.on('message', (data: ParserReply) => transport.onmessage?.({ data } as MessageEvent<ParserReply>));
-	worker.on('error', (error) => transport.onerror?.(error as unknown as ErrorEvent));
+	worker.on('message', (data: ParserReply) => transport.onmessage?.(new MessageEvent('message', { data })));
+	worker.on('error', (error) => transport.onerror?.(workerErrorEvent(error)));
 	const original = SourceDocument.open(bytes('\uFEFFbody\r\n'));
 	const client = new ParserClient(transport, original, () => projections++, () => { failures++; failed(); }, 1000);
 	const lateReply = transport.onmessage!;
@@ -136,7 +146,7 @@ test('a genuinely stalled parser thread times out once, releases handlers and ig
 		const patches = [{ from: 0, to: 0, insert: 'new\r\n' }];
 		const next = original.apply({ expectedVersion: 0, patches }).document;
 		client.update(original, next, patches);
-		lateReply({ data: { kind: 'projection', seq: 2, projection: parseSource(original) } } as MessageEvent<ParserReply>);
+		lateReply(new MessageEvent<ParserReply>('message', { data: { kind: 'projection', seq: 2, projection: parseSource(original) } }));
 		client.dispose(); client.dispose();
 		assert.equal(sent, 2);
 		assert.equal(projections, 0);
@@ -149,14 +159,14 @@ test('a genuinely stalled parser thread times out once, releases handlers and ig
 			postMessage(request, transfer) { replacement.postMessage(request, transfer as ArrayBuffer[]); },
 			terminate() { return replacement.terminate(); }
 		};
-		replacement.on('message', (data: ParserReply) => replacementTransport.onmessage?.({ data } as MessageEvent<ParserReply>));
-		replacement.on('error', (error) => replacementTransport.onerror?.(error as unknown as ErrorEvent));
+		replacement.on('message', (data: ParserReply) => replacementTransport.onmessage?.(new MessageEvent('message', { data })));
+		replacement.on('error', (error) => replacementTransport.onerror?.(workerErrorEvent(error)));
 		let recovered!: (projection: SourceProjection) => void, recoveryError!: (error: Error) => void;
 		const recovery = new Promise<SourceProjection>((resolve, reject) => { recovered = resolve; recoveryError = reject; });
 		const renewed = new ParserClient(replacementTransport, next, recovered, () => recoveryError(new Error('Recovery failed')), 1500);
 		try {
 			assert.deepEqual(await recovery, parseSource(next));
-			lateReply({ data: { kind: 'projection', seq: 2, projection: parseSource(original) } } as MessageEvent<ParserReply>);
+			lateReply(new MessageEvent<ParserReply>('message', { data: { kind: 'projection', seq: 2, projection: parseSource(original) } }));
 			assert.equal(projections, 0);
 			assert.equal(failures, 1);
 		} finally { renewed.dispose(); await replacement.terminate(); }

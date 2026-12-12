@@ -212,6 +212,19 @@
 		statusIsError = error;
 	}
 
+	const FAILURE_MESSAGES: Record<string, readonly [string, string]> = {
+		STALE_WORKSPACE: ['工作區已關閉。請重新開啟工作區後再試。', 'The workspace is closed. Reopen it and try again.'],
+		SESSION_CLOSED: ['工作區已關閉。請重新開啟工作區後再試。', 'The workspace is closed. Reopen it and try again.'],
+		LINK_NOT_ALLOWED: ['操作路徑包含不允許的連結。', 'The operation contains a path link that is not allowed.'],
+		TREE_TOO_DEEP: ['資料夾層級超過掃描上限。請選擇較淺的資料夾或降低深度。', 'The folder exceeds the scan depth limit. Choose a shallower folder or lower the depth.'],
+		TREE_TOO_LARGE: ['資料夾項目超過掃描上限。請選擇較小的資料夾或降低項目數。', 'The folder exceeds the scan entry limit. Choose a smaller folder or lower the entry limit.'],
+		FILE_CONFLICT: ['檔案已變更或目的地已存在。原有內容未遭覆寫。請重新整理後再試。', 'The file changed or the destination already exists. Existing content was not overwritten. Refresh and try again.'],
+		FILE_CHANGED: ['檔案已變更或目的地已存在。原有內容未遭覆寫。請重新整理後再試。', 'The file changed or the destination already exists. Existing content was not overwritten. Refresh and try again.'],
+		FILE_TOO_LARGE: ['檔案超過此操作的大小上限。', 'The file exceeds this operation’s size limit.'],
+		ACCESS_DENIED: ['工作區拒絕此檔案操作。', 'The workspace denied this file operation.'],
+		CANCELLED: ['工作區操作已取消。', 'Workspace operation cancelled.']
+	};
+
 	function reportFailure(value: unknown) {
 		if (isWorkspaceFilesCapabilityUnavailable(value)) {
 			setStatus(
@@ -225,112 +238,26 @@
 			return;
 		}
 		const message = value instanceof Error ? value.message : String(value);
-		switch (message) {
-			case 'STALE_WORKSPACE':
-			case 'SESSION_CLOSED':
-				setStatus(
-					t('工作區已關閉。請重新開啟工作區後再試。', 'The workspace is closed. Reopen it and try again.'),
-					true
-				);
-				return;
-			case 'LINK_NOT_ALLOWED':
-				setStatus(
-					t('操作路徑包含不允許的連結。', 'The operation contains a path link that is not allowed.'),
-					true
-				);
-				return;
-			case 'TREE_TOO_DEEP':
-				setStatus(
-					t('資料夾層級超過掃描上限。請選擇較淺的資料夾或降低深度。', 'The folder exceeds the scan depth limit. Choose a shallower folder or lower the depth.'),
-					true
-				);
-				return;
-			case 'TREE_TOO_LARGE':
-				setStatus(
-					t('資料夾項目超過掃描上限。請選擇較小的資料夾或降低項目數。', 'The folder exceeds the scan entry limit. Choose a smaller folder or lower the entry limit.'),
-					true
-				);
-				return;
-			case 'FILE_CONFLICT':
-			case 'FILE_CHANGED':
-				setStatus(
-					t('檔案已變更或目的地已存在。原有內容未遭覆寫。請重新整理後再試。', 'The file changed or the destination already exists. Existing content was not overwritten. Refresh and try again.'),
-					true
-				);
-				return;
-			case 'FILE_TOO_LARGE':
-				setStatus(
-					t('檔案超過此操作的大小上限。', 'The file exceeds this operation’s size limit.'),
-					true
-				);
-				return;
-			case 'ACCESS_DENIED':
-				setStatus(
-					t('工作區拒絕此檔案操作。', 'The workspace denied this file operation.'),
-					true
-				);
-				return;
-			case 'CANCELLED':
-				setStatus(t('工作區操作已取消。', 'Workspace operation cancelled.'), true);
-				return;
-		}
+		const known = FAILURE_MESSAGES[message];
 		setStatus(
-			t(`檔案操作失敗：${message}`, `Workspace file operation failed: ${message}`),
+			known ? t(known[0], known[1]) : t(`檔案操作失敗：${message}`, `Workspace file operation failed: ${message}`),
 			true
 		);
 	}
 
-	async function runSimple<T>(
+	async function executeTracked<T>(
 		label: string,
+		task: WorkspaceFilesTask<T> | null,
 		work: () => Promise<T>,
 		success: (value: T, ticket: number) => void | Promise<void>
 	) {
-		if (operationLocked) return;
 		const ticket = ++sequence;
 		busyAction = label;
-		activeTask = null;
+		activeTask = task as WorkspaceFilesTask<unknown> | null;
 		cancellationPending = false;
 		setStatus('');
 		try {
 			const value = await work();
-			if (!isCurrent(ticket)) return;
-			await success(value, ticket);
-		} catch (value) {
-			if (isCurrent(ticket)) reportFailure(value);
-		} finally {
-			if (isCurrent(ticket)) {
-				activeTask = null;
-				busyAction = '';
-				cancellationPending = false;
-			}
-		}
-	}
-
-	function launchTask<T>(
-		label: string,
-		create: () => WorkspaceFilesTask<T>,
-		success: (value: T, ticket: number) => void | Promise<void>
-	) {
-		if (operationLocked) return;
-		try {
-			void runTask(label, create(), success);
-		} catch (value) {
-			reportFailure(value);
-		}
-	}
-
-	async function runTask<T>(
-		label: string,
-		task: WorkspaceFilesTask<T>,
-		success: (value: T, ticket: number) => void | Promise<void>
-	) {
-		const ticket = ++sequence;
-		busyAction = label;
-		activeTask = task as WorkspaceFilesTask<unknown>;
-		cancellationPending = false;
-		setStatus('');
-		try {
-			const value = await task.result;
 			if (!isCurrent(ticket)) return;
 			activeTask = null;
 			await success(value, ticket);
@@ -342,6 +269,29 @@
 				busyAction = '';
 				cancellationPending = false;
 			}
+		}
+	}
+
+	async function runSimple<T>(
+		label: string,
+		work: () => Promise<T>,
+		success: (value: T, ticket: number) => void | Promise<void>
+	) {
+		if (operationLocked) return;
+		await executeTracked(label, null, work, success);
+	}
+
+	function launchTask<T>(
+		label: string,
+		create: () => WorkspaceFilesTask<T>,
+		success: (value: T, ticket: number) => void | Promise<void>
+	) {
+		if (operationLocked) return;
+		try {
+			const task = create();
+			void executeTracked(label, task, () => task.result, success);
+		} catch (value) {
+			reportFailure(value);
 		}
 	}
 

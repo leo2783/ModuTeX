@@ -58,7 +58,7 @@ fn store_locks() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
     LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn acquire_store_lock(store_path: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn acquire_store_lock(store_path: &Path) -> Arc<Mutex<()>> {
     let key = store_lock_key(store_path);
     let mut map = store_locks()
         .lock()

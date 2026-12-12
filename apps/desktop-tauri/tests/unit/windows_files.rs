@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
+#[test]
+fn revision_text_matches_legacy_per_byte_encoding() {
+    for start in 0..=u8::MAX {
+        let bytes = std::array::from_fn::<_, 32, _>(|i| start.wrapping_add(i as u8));
+        let legacy: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            revision_from_digest(bytes.into()).as_str(),
+            format!("sha256:{legacy}")
+        );
+    }
+}
+
 fn build_record(name_u16: &[u16], attrs: u32, next_override: Option<u32>) -> Vec<u64> {
     let name_offset = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
     let byte_len = (name_offset + name_u16.len() * 2).next_multiple_of(8);
@@ -21,25 +33,19 @@ fn build_record(name_u16: &[u16], attrs: u32, next_override: Option<u32>) -> Vec
 
 #[test]
 fn dir_parser_rejects_malformed_reparse_and_invalid_utf16() {
+    let as_bytes = |words: &[u64]| -> Vec<u8> { words.iter().flat_map(|w| w.to_ne_bytes()).collect() };
     let valid = build_record(&"main.tex".encode_utf16().collect::<Vec<_>>(), 0, None);
-    let bytes = unsafe { std::slice::from_raw_parts(valid.as_ptr().cast::<u8>(), valid.len() * 8) };
-    assert_eq!(parse_dir_buffer(bytes).unwrap().len(), 1);
+    assert_eq!(parse_dir_buffer_raw(&as_bytes(&valid), false).unwrap().len(), 1);
 
     let reparse = build_record(&[b'a' as u16], FILE_ATTRIBUTE_REPARSE_POINT, None);
-    let bytes =
-        unsafe { std::slice::from_raw_parts(reparse.as_ptr().cast::<u8>(), reparse.len() * 8) };
-    assert_eq!(parse_dir_buffer(bytes), Err(FsError::LinkNotAllowed));
+    assert_eq!(parse_dir_buffer_raw(&as_bytes(&reparse), false), Err(FsError::LinkNotAllowed));
 
     let bad_utf16 = build_record(&[0xD800], 0, None);
-    let bytes =
-        unsafe { std::slice::from_raw_parts(bad_utf16.as_ptr().cast::<u8>(), bad_utf16.len() * 8) };
-    assert_eq!(parse_dir_buffer(bytes), Err(FsError::InvalidPath));
+    assert_eq!(parse_dir_buffer_raw(&as_bytes(&bad_utf16), false), Err(FsError::InvalidPath));
 
     let bad_next = build_record(&[b'a' as u16], 0, Some(3));
-    let bytes =
-        unsafe { std::slice::from_raw_parts(bad_next.as_ptr().cast::<u8>(), bad_next.len() * 8) };
     assert_eq!(
-        parse_dir_buffer(bytes),
+        parse_dir_buffer_raw(&as_bytes(&bad_next), false),
         Err(FsError::CorruptDirectoryRecord)
     );
 }
@@ -71,6 +77,34 @@ fn root_read_write_revision_and_recovery_round_trip() {
     assert_eq!(root.list_files().unwrap().len(), 3);
     drop(root);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pdf_reads_preserve_bytes_and_revision_across_chunk_boundaries() {
+    let dir = std::env::temp_dir().join(format!("modutex-pdf-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let root = TrustedRoot::open(&dir).unwrap();
+    let path = RelativePath::parse("報告.PdF").unwrap();
+    for length in [0, 4, 5, 65535, 65536, 65537, 131073] {
+        for prefix in [b"%PDF-", b"%PDX-"] {
+            let mut bytes = vec![0xa5; length];
+            let n = length.min(prefix.len());
+            bytes[..n].copy_from_slice(&prefix[..n]);
+            std::fs::write(dir.join(path.as_str()), &bytes).unwrap();
+            let plain = root.read_file(&path).unwrap();
+            assert_eq!(plain.bytes, bytes);
+            let pdf = root.read_file_pdf(&path);
+            if bytes.starts_with(b"%PDF-") {
+                let pdf = pdf.unwrap();
+                assert_eq!(pdf.bytes, plain.bytes);
+                assert_eq!(pdf.revision, plain.revision);
+            } else {
+                assert!(matches!(pdf, Err(FsError::InvalidPath)));
+            }
+        }
+    }
+    drop(root);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -305,6 +339,31 @@ fn delete_file_if_revision_deletes_matching_and_refuses_modified_or_replaced_ide
         .unwrap();
     assert_eq!(root.read_file(&rel_id), Err(FsError::NotFound));
 
+    drop(root);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn streaming_hash_matches_full_read_revision_across_chunk_boundaries() {
+    let dir = std::env::temp_dir().join(format!("modutex-g2-hash-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = TrustedRoot::open(&dir).unwrap();
+    for (index, size) in [0usize, 1, 64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1, 128 * 1024 + 13]
+        .into_iter()
+        .enumerate()
+    {
+        let payload: Vec<u8> = (0..size)
+            .map(|i| ((i.wrapping_mul(31).wrapping_add(index * 17)) & 0xff) as u8)
+            .collect();
+        let name = format!("chunk_{index}.tex");
+        std::fs::write(dir.join(&name), &payload).unwrap();
+        let rel = RelativePath::parse(&name).unwrap();
+        let full = root.read_file_bounded(&rel, 5 * 1024 * 1024).unwrap();
+        let digest = root.hash_file_bounded(&rel, 5 * 1024 * 1024).unwrap();
+        assert_eq!(digest.revision, full.revision, "size={size}");
+        assert_eq!(digest.identity, full.identity, "size={size}");
+        assert_eq!(digest.len, full.bytes.len() as u64, "size={size}");
+    }
     drop(root);
     std::fs::remove_dir_all(&dir).unwrap();
 }

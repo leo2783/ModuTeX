@@ -115,7 +115,12 @@ use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
         fn reviewer_wait_all_slots_free() {
             let end = Instant::now() + Duration::from_secs(5);
             loop {
-                if host_supervisor().slots.iter().all(|s| s.state.load(Ordering::Acquire) == SLOT_FREE) { return; }
+                if lock_unpoisoned(&host_supervisor().slots)
+                    .iter()
+                    .all(|s| matches!(s, CleanupSlot::Free))
+                {
+                    return;
+                }
                 assert!(Instant::now() < end, "cleanup slots must remain owned until actual drain, then become reusable");
                 thread::sleep(Duration::from_millis(20));
             }

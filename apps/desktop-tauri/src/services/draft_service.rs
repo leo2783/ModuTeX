@@ -396,27 +396,13 @@ impl DraftService {
             None => None,
         };
         let mut ticket = self.prepare_ticket(owner, &source, &context, overlay_bytes.as_deref())?;
-        let mut snapshot = match self.inner.filesystem.capture_compile_snapshot(
-            &ticket,
-            CompileInputLimits {
-                max_depth: 16,
-                max_entries: 4096,
-                max_file_bytes: 32 * 1024 * 1024,
-                max_total_bytes: 64 * 1024 * 1024,
-            },
-        ) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                ticket.finish_drain();
-                return Err(map_filesystem_error(error));
-            }
-        };
-        let baseline_snapshot = snapshot.clone();
-        if let Some((range, replacement)) = paragraph {
-            let entry = match snapshot
+        let mut snapshot = self.capture_snapshot(&mut ticket)?;
+        let original_entry = if let Some((range, replacement)) = paragraph {
+            let (index, entry) = match snapshot
                 .files
                 .iter_mut()
-                .find(|file| file.path == source.entry_path)
+                .enumerate()
+                .find(|(_, file)| file.path == source.entry_path)
             {
                 Some(entry) => entry,
                 None => {
@@ -441,8 +427,13 @@ impl DraftService {
                     "The Draft entry changed while its paragraph overlay was being admitted.",
                 ));
             }
-            entry.bytes = updated;
-        }
+            Some((
+                index,
+                std::mem::replace(&mut entry.bytes, Arc::new(updated)),
+            ))
+        } else {
+            None
+        };
 
         let artifact = compile_staged(
             &self.inner,
@@ -452,8 +443,11 @@ impl DraftService {
             &context.token,
             started,
         );
+        if let Some((index, bytes)) = original_entry {
+            snapshot.files[index].bytes = bytes;
+        }
 
-        let (result, pdf, settled) = match artifact {
+        let (result, settled) = match artifact {
             Ok(artifact) if context.token.is_cancelled() => {
                 let status = if context.preempted.load(Ordering::Acquire) {
                     DraftStatus::Preempted
@@ -472,7 +466,6 @@ impl DraftService {
                 );
                 (
                     result,
-                    None,
                     CompileResult::Cancelled {
                         identity: identity.clone(),
                         log: artifact.log,
@@ -519,7 +512,6 @@ impl DraftService {
                 };
                 (
                     result,
-                    Some(artifact.pdf.clone()),
                     CompileResult::Success {
                         identity: identity.clone(),
                         pdf: artifact.pdf,
@@ -588,13 +580,17 @@ impl DraftService {
                         diagnostics,
                     }
                 };
-                (result, None, settled)
+                (result, settled)
             }
         };
 
-        let _validated = ticket
-            .settle_with_snapshot(settled, &baseline_snapshot)
+        let validated = ticket
+            .settle_with_snapshot(settled, &snapshot)
             .map_err(map_filesystem_error)?;
+        let pdf = match validated {
+            CompileResult::Success { pdf, .. } => Some(pdf),
+            _ => None,
+        };
         Ok(DraftDelivery {
             result,
             pdf,
@@ -642,21 +638,7 @@ impl DraftService {
         let overlay_bytes =
             self.paragraph_overlay(owner, &source, request.range, &request.source)?;
         let mut ticket = self.prepare_ticket(owner, &source, &context, Some(&overlay_bytes))?;
-        let mut snapshot = match self.inner.filesystem.capture_compile_snapshot(
-            &ticket,
-            CompileInputLimits {
-                max_depth: 16,
-                max_entries: 4096,
-                max_file_bytes: 32 * 1024 * 1024,
-                max_total_bytes: 64 * 1024 * 1024,
-            },
-        ) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                ticket.finish_drain();
-                return Err(map_filesystem_error(error));
-            }
-        };
+        let mut snapshot = self.capture_snapshot(&mut ticket)?;
         let baseline_snapshot = snapshot.clone();
         let entry = match snapshot
             .files
@@ -692,19 +674,8 @@ impl DraftService {
                 "The Draft entry changed while its paragraph overlay was being admitted.",
             ));
         }
-        entry.bytes = overlay;
-        let entry_bytes = snapshot
-            .files
-            .iter()
-            .find(|file| file.path == source.entry_path)
-            .map(|file| file.bytes.as_slice())
-            .ok_or_else(|| {
-                DraftError::new(
-                    DraftErrorCode::WorkspaceDenied,
-                    "The Draft entry disappeared from its validated snapshot.",
-                )
-            })?;
-        let Some(body) = DraftWarmEngine::safe_document_body(entry_bytes) else {
+        entry.bytes = Arc::new(overlay);
+        let Some(body) = DraftWarmEngine::safe_document_body(&entry.bytes) else {
             self.stop_warm_engine(warm_engine, Some(&ticket), &context.token)?;
             return self.fallback_paragraph(owner, request, context, ticket, &baseline_snapshot);
         };
@@ -818,30 +789,27 @@ impl DraftService {
                 DRAFT_TIMEOUT,
             )
         };
+        let settle_cancelled = |ticket: CompileLeaseTicket| {
+            ticket
+                .settle_metadata_with_snapshot(&baseline_snapshot)
+                .map_err(map_filesystem_error)?;
+            Ok(cancelled_paragraph_delivery(
+                identity.clone(),
+                started,
+                context.generation,
+                context.preempted.load(Ordering::Acquire),
+                String::new(),
+            ))
+        };
         let frame = match frame {
             Ok(frame) => frame,
             Err(_) => {
                 let cancelled = context.token.is_cancelled();
                 self.stop_warm_engine(warm_engine, Some(&ticket), &context.token)?;
                 if cancelled {
-                    ticket
-                        .settle_metadata_with_snapshot(&baseline_snapshot)
-                        .map_err(map_filesystem_error)?;
-                    return Ok(cancelled_paragraph_delivery(
-                        identity,
-                        started,
-                        context.generation,
-                        context.preempted.load(Ordering::Acquire),
-                        String::new(),
-                    ));
+                    return settle_cancelled(ticket);
                 }
-                return self.fallback_paragraph(
-                    owner,
-                    request,
-                    context,
-                    ticket,
-                    &baseline_snapshot,
-                );
+                return self.fallback_paragraph(owner, request, context, ticket, &baseline_snapshot);
             }
         };
 
@@ -863,30 +831,12 @@ impl DraftService {
         if !complete {
             self.stop_warm_engine(warm_engine, Some(&ticket), &context.token)?;
             if context.token.is_cancelled() {
-                ticket
-                    .settle_metadata_with_snapshot(&baseline_snapshot)
-                    .map_err(map_filesystem_error)?;
-                return Ok(cancelled_paragraph_delivery(
-                    identity,
-                    started,
-                    context.generation,
-                    context.preempted.load(Ordering::Acquire),
-                    String::new(),
-                ));
+                return settle_cancelled(ticket);
             }
             return self.fallback_paragraph(owner, request, context, ticket, &baseline_snapshot);
         }
         if context.token.is_cancelled() {
-            ticket
-                .settle_metadata_with_snapshot(&baseline_snapshot)
-                .map_err(map_filesystem_error)?;
-            return Ok(cancelled_paragraph_delivery(
-                identity,
-                started,
-                context.generation,
-                context.preempted.load(Ordering::Acquire),
-                String::new(),
-            ));
+            return settle_cancelled(ticket);
         }
 
         let engine = warm_engine.as_ref().expect("warm engine remains active");
@@ -1022,6 +972,27 @@ impl DraftService {
             }));
         }
         replace_source_range(&receipt.bytes, range, replacement)
+    }
+
+    fn capture_snapshot(
+        &self,
+        ticket: &mut CompileLeaseTicket,
+    ) -> Result<CompileInputSnapshot, DraftError> {
+        self.inner
+            .filesystem
+            .capture_compile_snapshot(
+                ticket,
+                CompileInputLimits {
+                    max_depth: 16,
+                    max_entries: 4096,
+                    max_file_bytes: 32 * 1024 * 1024,
+                    max_total_bytes: 64 * 1024 * 1024,
+                },
+            )
+            .map_err(|error| {
+                ticket.finish_drain();
+                map_filesystem_error(error)
+            })
     }
 
     fn prepare_ticket(

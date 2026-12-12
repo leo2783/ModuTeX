@@ -24,20 +24,23 @@ use crate::{
 fn native_pdf_selection_preserves_file_workspace_kind_and_entry() {
     let (state, tmp) = create_test_state(Arc::new(MockDialog::new(None, None)));
     let owner = OwnerId::from_label("main").unwrap();
-    let pdf = tmp.join("selected.pdf");
-    fs::write(&pdf, b"%PDF-1.7\nselected").unwrap();
     fs::write(tmp.join("private.tex"), b"unselected sibling").unwrap();
-    let workspace = super::open_workspace_for_owner(
-        &state,
-        &owner,
-        crate::schemas::protocol::WorkspaceKind::File,
-        &pdf,
-    )
-    .unwrap();
-    let (kind, _) = state.service.workspace_info(&owner, &workspace.id).unwrap();
-    assert_eq!(kind, crate::schemas::protocol::WorkspaceKind::File);
-    assert_eq!(workspace.entry_path.unwrap().as_str(), "selected.pdf");
-    assert!(state.workspace_grant(&owner, &workspace.id).is_ok());
+    for name in ["selected.pdf", "文稿.v2.PdF", "report 2026.PDF"] {
+        let pdf = tmp.join(name);
+        fs::write(&pdf, b"%PDF-1.7\nselected").unwrap();
+        let workspace = super::open_workspace_for_owner(
+            &state,
+            &owner,
+            crate::schemas::protocol::WorkspaceKind::File,
+            &pdf,
+        )
+        .unwrap();
+        let (kind, _) = state.service.workspace_info(&owner, &workspace.id).unwrap();
+        assert_eq!(kind, crate::schemas::protocol::WorkspaceKind::File);
+        assert_eq!(workspace.entry_path.as_ref().unwrap().as_str(), name);
+        assert!(state.workspace_grant(&owner, &workspace.id).is_ok());
+        state.service.close_workspace(&owner, &workspace.id).unwrap();
+    }
     drop(state);
     fs::remove_dir_all(tmp).unwrap();
 }

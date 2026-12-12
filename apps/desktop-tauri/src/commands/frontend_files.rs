@@ -19,7 +19,7 @@ use tauri::{ipc::Response as IpcResponse, Emitter, State, WebviewWindow};
 use crate::{
     schemas::protocol::{
         validate_pdf, FileEntry, FileEvent, FileRef, FileWatchFailure, FileWatchResyncReason,
-        OwnerId, ReadReceipt, RecentDocument, RecentId, Revision, SaveAsReceipt, SaveAsRequest,
+        OwnerId, ReadReceipt, RecentDocument, RecentId, Revision, RunId, SaveAsReceipt, SaveAsRequest,
         Timestamp, WorkspaceFileCopyRequest, WorkspaceFileCreateRequest, WorkspaceFileMoveRequest,
         WorkspaceFilePathRequest, WorkspaceFileSearchResult, WorkspaceFileStat,
         WorkspaceFilesCancelRequest, WorkspaceFilesScanRequest, WorkspaceFilesSearchRequest,
@@ -32,7 +32,7 @@ use crate::{
             spawn_watch_bridge, valid_watch_identity, WatchBridgeIdentity, WatchCleanupPermit,
             WatchDeliveryGate,
         },
-        filesystem::WatchNotification,
+        filesystem::{FilesystemService, WatchNotification},
     },
     shared::relative_path::RelativePath,
     state::{
@@ -65,32 +65,69 @@ pub struct PendingOpenReceipt {
     pub path: String,
 }
 
+async fn run_cancellable_workspace_op<T, E, F>(
+    window: &WebviewWindow,
+    state: &State<'_, FrontendFilesState>,
+    workspace_id: WorkspaceId,
+    operation_id: RunId,
+    op: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: std::fmt::Display,
+    F: FnOnce(Arc<FilesystemService>, OwnerId, WorkspaceId, Arc<AtomicBool>) -> Result<T, E>
+        + Send
+        + 'static,
+{
+    let owner = verify_trusted_window(window, state)?;
+    let operation = state
+        .workspace_files
+        .register_operation(owner.clone(), workspace_id.clone(), operation_id)
+        .map_err(|e| e.to_string())?;
+    let cancelled = operation.cancellation();
+    let service = state.shared_service();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = operation;
+        op(service, owner, workspace_id, cancelled).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn run_admitted_workspace_op<T, E, F>(
+    window: &WebviewWindow,
+    state: &State<'_, FrontendFilesState>,
+    workspace_id: &WorkspaceId,
+    op: F,
+) -> Result<T, String>
+where
+    E: std::fmt::Display,
+    F: FnOnce(&OwnerId) -> Result<T, E>,
+{
+    let owner = verify_trusted_window(window, state)?;
+    let _operation = state
+        .workspace_files
+        .admit_operation(owner.clone(), workspace_id.clone())
+        .map_err(|e| e.to_string())?;
+    op(&owner).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn frontend_workspace_files_tree(
     window: WebviewWindow,
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilesTreeRequest,
 ) -> Result<Vec<FileEntry>, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let operation = state
-        .workspace_files
-        .register_operation(
-            owner.clone(),
-            request.workspace_id.clone(),
-            request.operation_id,
-        )
-        .map_err(|error| error.to_string())?;
-    let cancelled = operation.cancellation();
-    let service = state.shared_service();
-    let workspace_id = request.workspace_id;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _operation = operation;
-        service
-            .workspace_files_tree(&owner, &workspace_id, &cancelled)
-            .map_err(|error| error.to_string())
-    })
+    run_cancellable_workspace_op(
+        &window,
+        &state,
+        request.workspace_id,
+        request.operation_id,
+        |service, owner, workspace_id, cancelled| {
+            service.workspace_files_tree(&owner, &workspace_id, &cancelled)
+        },
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -99,25 +136,18 @@ pub async fn frontend_workspace_files_scan(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilesScanRequest,
 ) -> Result<Vec<FileEntry>, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let operation = state
-        .workspace_files
-        .register_operation(
-            owner.clone(),
-            request.workspace_id.clone(),
-            request.operation_id,
-        )
-        .map_err(|error| error.to_string())?;
-    let cancelled = operation.cancellation();
-    let service = state.shared_service();
-    let workspace_id = request.workspace_id;
-    let directory = request.directory;
-    let max_depth = request.max_depth as usize;
-    let max_entries = request.max_entries as usize;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _operation = operation;
-        service
-            .workspace_files_scan(
+    let (directory, max_depth, max_entries) = (
+        request.directory,
+        request.max_depth as usize,
+        request.max_entries as usize,
+    );
+    run_cancellable_workspace_op(
+        &window,
+        &state,
+        request.workspace_id,
+        request.operation_id,
+        move |service, owner, workspace_id, cancelled| {
+            service.workspace_files_scan(
                 &owner,
                 &workspace_id,
                 &directory,
@@ -125,10 +155,9 @@ pub async fn frontend_workspace_files_scan(
                 max_entries,
                 &cancelled,
             )
-            .map_err(|error| error.to_string())
-    })
+        },
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -137,25 +166,18 @@ pub async fn frontend_workspace_files_search(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilesSearchRequest,
 ) -> Result<WorkspaceFileSearchResult, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let operation = state
-        .workspace_files
-        .register_operation(
-            owner.clone(),
-            request.workspace_id.clone(),
-            request.operation_id,
-        )
-        .map_err(|error| error.to_string())?;
-    let cancelled = operation.cancellation();
-    let service = state.shared_service();
-    let workspace_id = request.workspace_id;
-    let directory = request.directory;
-    let query = request.query;
-    let max_results = request.max_results as usize;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _operation = operation;
-        service
-            .workspace_files_search(
+    let (directory, query, max_results) = (
+        request.directory,
+        request.query,
+        request.max_results as usize,
+    );
+    run_cancellable_workspace_op(
+        &window,
+        &state,
+        request.workspace_id,
+        request.operation_id,
+        move |service, owner, workspace_id, cancelled| {
+            service.workspace_files_search(
                 &owner,
                 &workspace_id,
                 directory.as_ref(),
@@ -163,10 +185,9 @@ pub async fn frontend_workspace_files_search(
                 max_results,
                 &cancelled,
             )
-            .map_err(|error| error.to_string())
-    })
+        },
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -188,15 +209,11 @@ pub fn frontend_workspace_files_stat(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilePathRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_stat(&owner, &request.workspace_id, &request.path)
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state
+            .service
+            .workspace_file_stat(owner, &request.workspace_id, &request.path)
+    })
 }
 
 #[tauri::command]
@@ -205,15 +222,11 @@ pub fn frontend_workspace_files_create_file(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFileCreateRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_create(&owner, &request.workspace_id, &request.path, &request.bytes)
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state
+            .service
+            .workspace_file_create(owner, &request.workspace_id, &request.path, &request.bytes)
+    })
 }
 
 #[tauri::command]
@@ -222,15 +235,11 @@ pub fn frontend_workspace_files_create_directory(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilePathRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_directory_create(&owner, &request.workspace_id, &request.path)
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state
+            .service
+            .workspace_directory_create(owner, &request.workspace_id, &request.path)
+    })
 }
 
 #[tauri::command]
@@ -239,20 +248,14 @@ pub fn frontend_workspace_files_move(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFileMoveRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_move(
-            &owner,
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state.service.workspace_file_move(
+            owner,
             &request.workspace_id,
             &request.source,
             &request.destination,
         )
-        .map_err(|error| error.to_string())
+    })
 }
 
 #[tauri::command]
@@ -261,20 +264,7 @@ pub fn frontend_workspace_files_rename(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFileMoveRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_move(
-            &owner,
-            &request.workspace_id,
-            &request.source,
-            &request.destination,
-        )
-        .map_err(|error| error.to_string())
+    frontend_workspace_files_move(window, state, request)
 }
 
 #[tauri::command]
@@ -283,28 +273,17 @@ pub async fn frontend_workspace_files_copy(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFileCopyRequest,
 ) -> Result<WorkspaceFileStat, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let operation = state
-        .workspace_files
-        .register_operation(
-            owner.clone(),
-            request.workspace_id.clone(),
-            request.operation_id,
-        )
-        .map_err(|error| error.to_string())?;
-    let cancelled = operation.cancellation();
-    let service = state.shared_service();
-    let workspace_id = request.workspace_id;
-    let source = request.source;
-    let destination = request.destination;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _operation = operation;
-        service
-            .workspace_file_copy(&owner, &workspace_id, &source, &destination, &cancelled)
-            .map_err(|error| error.to_string())
-    })
+    let (source, destination) = (request.source, request.destination);
+    run_cancellable_workspace_op(
+        &window,
+        &state,
+        request.workspace_id,
+        request.operation_id,
+        move |service, owner, workspace_id, cancelled| {
+            service.workspace_file_copy(&owner, &workspace_id, &source, &destination, &cancelled)
+        },
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -313,15 +292,11 @@ pub fn frontend_workspace_files_recycle(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilePathRequest,
 ) -> Result<(), String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_recycle(&owner, &request.workspace_id, &request.path)
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state
+            .service
+            .workspace_file_recycle(owner, &request.workspace_id, &request.path)
+    })
 }
 
 #[tauri::command]
@@ -330,25 +305,22 @@ pub fn frontend_workspace_files_delete(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilePathRequest,
 ) -> Result<WorkspaceRecoverableDeleteReceipt, String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    let access = state
-        .service
-        .workspace_file_write_access(&owner, &request.workspace_id)
-        .map_err(|error| error.to_string())?;
-    state
-        .workspace_files
-        .delete_recoverable(
-            &owner,
-            &request.workspace_id,
-            access.generation,
-            &request.path,
-            &access.root,
-        )
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        let access = state
+            .service
+            .workspace_file_write_access(owner, &request.workspace_id)
+            .map_err(|e| e.to_string())?;
+        state
+            .workspace_files
+            .delete_recoverable(
+                owner,
+                &request.workspace_id,
+                access.generation,
+                &request.path,
+                &access.root,
+            )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -358,25 +330,16 @@ pub fn frontend_workspace_files_undo_delete(
     workspace_id: WorkspaceId,
     token: String,
 ) -> Result<(), String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    let access = state
-        .service
-        .workspace_file_write_access(&owner, &workspace_id)
-        .map_err(|error| error.to_string())?;
-    state
-        .workspace_files
-        .undo_recoverable(
-            &owner,
-            &workspace_id,
-            access.generation,
-            &token,
-            &access.root,
-        )
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &workspace_id, |owner| {
+        let access = state
+            .service
+            .workspace_file_write_access(owner, &workspace_id)
+            .map_err(|e| e.to_string())?;
+        state
+            .workspace_files
+            .undo_recoverable(owner, &workspace_id, access.generation, &token, &access.root)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -385,15 +348,11 @@ pub fn frontend_workspace_files_reveal(
     state: State<'_, FrontendFilesState>,
     request: WorkspaceFilePathRequest,
 ) -> Result<(), String> {
-    let owner = verify_trusted_window(&window, &state)?;
-    let _operation = state
-        .workspace_files
-        .admit_operation(owner.clone(), request.workspace_id.clone())
-        .map_err(|error| error.to_string())?;
-    state
-        .service
-        .workspace_file_reveal(&owner, &request.workspace_id, &request.path)
-        .map_err(|error| error.to_string())
+    run_admitted_workspace_op(&window, &state, &request.workspace_id, |owner| {
+        state
+            .service
+            .workspace_file_reveal(owner, &request.workspace_id, &request.path)
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]

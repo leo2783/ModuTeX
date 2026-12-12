@@ -1,0 +1,96 @@
+# 文件編輯與編譯的不變量與反例
+
+## 工作區檔案與 PDF 分塊讀取
+
+每次成功附加一個區塊後，緩衝區等於作業系統自同一個檔案控制代碼依序回傳的位元組串接。空緩衝區滿足初始條件；每次只附加本次實際讀到的位元組，並先檢查加法與讀取上限，故歸納後位元組順序與長度均成立。PDF 路徑還會在第一次讀取時核對五個標頭位元組。返回前再核對檔案身分及長度，並從同一份內容與檔案身分計算版本。因此對兩種讀取上限內、讀取期間未變更的有效 PDF，一般與 PDF 讀取結果的位元組及版本相同。[實作](../../apps/desktop-tauri/src/platform/windows_files.rs) · [64 KiB 邊界屬性測試](../../apps/desktop-tauri/tests/unit/windows_files.rs)
+
+## 編譯輸入快照的內容與生命週期
+
+設磁碟快照為從相對路徑到位元組序列的映射 $D$，已驗證的編輯器覆蓋資料為 $O$。成功完成暫存後，每個檔案 $p$ 的輸入等於 $O(p)$（若存在），否則等於 $D(p)$。建構器先為每個磁碟檔案建立指向原始位元組的切片。對每一筆覆蓋資料，既有檔案只替換該路徑的切片，新檔案則在驗證父目錄後加入。由覆蓋路徑唯一性，逐筆處理保持其餘路徑的映射；最後排序只改變列舉順序。Rust 的借用生命週期使兩個來源在暫存與寫入過程中均保持有效。編譯前後的磁碟快照比對仍使用原始磁碟資料。[建構與寫入](../../apps/desktop-tauri/src/services/compile_service/staging.rs) · [快照驗證與編譯入口](../../apps/desktop-tauri/src/services/compile_service.rs)
+
+## Draft 覆蓋資料與磁碟基準
+
+Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時，每個檔案對應同一份內容；套用段落修改只替換工作快照中入口檔的指標，基準快照的入口檔指標仍指向原始內容。對完整文件編譯中的段落回退路徑，服務先保存舊指標與檔案索引，編譯器只能借用快照，無法重排檔案。編譯返回即依該索引恢復原始指標，故後續驗證使用磁碟基準，成功與失敗返回均成立。[Draft 服務](../../apps/desktop-tauri/src/services/draft_service.rs)
+
+## 桌面編譯日誌的長度上限
+
+令 $n$ 為輸入日誌的 Unicode 純量數、$M$ 為設定上限、$L$ 為截斷提示的純量數。若 $n\le M$，完整日誌與原文逐位元組相同。若 $n>M$，函式會保留提示與最後 $\max(0,M-L)$ 個純量，因此輸出長度為 $\max(L,M)$。由尾端的純量邊界取後綴可保證 UTF-8 完整。這項保證只到純量邊界，組合字元仍可能與前一個字母分離。
+
+「對任何上限，輸出長度都不會超過上限」有反例。輸入為 `a` 且上限為零時，函式仍輸出完整提示。產品呼叫端使用 262,144 的固定上限，大於提示長度，因此實際編譯日誌滿足長度限制。[實作](../../apps/desktop-tauri/src/services/compile_service/diagnostics.rs) · [上限定義](../../apps/desktop-tauri/src/schemas/protocol.rs) · [屬性測試](../../apps/desktop-tauri/tests/unit/compile_service.rs)
+
+## UTF-16 位置與 UTF-8 位元組
+
+令字串的 Unicode 純量依序為 $c_1,\ldots,c_n$，其前 $k$ 個純量在 UTF-16 和 UTF-8 的長度分別為 $U_k$ 與 $B_k$。每個有效純量邊界的映射為 $U_k\mapsto B_k$。初值 $U_0=B_0=0$。加入一個純量時，兩者分別增加該純量的 UTF-16 單位數與 UTF-8 位元組數。若增加兩個 UTF-16 單位，兩者中間的位置會切開代理對，索引以無效值標記。歸納可知所有純量邊界都可映射，代理對內部都會被拒絕。對純 ASCII，每次增加量皆為一，故所有位置均滿足 $U_k=B_k=k$，空字串也成立。[實作](../../crates/document-core/src/utf8.rs) · [公開讀取介面的屬性測試](../../crates/document-core/tests/source.rs)
+
+## 換行統計與開檔成本
+
+有效 UTF-8 的多位元組序列中，每個位元組都大於 127，故 CR 與 LF 的 ASCII 位元組只會出現在各自的控制字元。令 $C,L,P$ 分別為 CR、LF 及相鄰 CRLF 的出現次數。兩個 CRLF 無法共享同一個位元組，因此獨立 CR 與 LF 的數量恰為 $C-P$ 與 $L-P$。此式對空字串、結尾 CR 及混合換行均成立。[換行統計](../../crates/document-core/src/utf8.rs) · [屬性測試](../../crates/document-core/tests/source.rs)
+
+原生 Rust release 以相同輸入呼叫公開的 `SourceDocument::open`，每輪 31 次取中位數，依 dev、perf、perf、dev 排序執行。下表列各版本的兩輪中位數。每次計時後另以 `to_bytes` 核對完整內容。輸入由表中片段重複至不超過 1 MiB。磁碟讀取、WASM 與繪製時間仍須在各自的產品流程量測。
+
+| 重複片段（LF 結尾） | 位元組 | dev `5e620a9`（毫秒） | perf（毫秒） |
+| --- | ---: | ---: | ---: |
+| `hello world` | 1,048,572 | 3.504、3.658 | 0.291、0.292 |
+| `繁體中文𠀀 hello` | 1,048,570 | 2.960、2.895 | 2.259、2.216 |
+
+## 編輯後的來源位置
+
+令舊文件長度為 $N$，新文件長度為 $N+D$。對已通過來源交易檢查、依舊座標排序且互不重疊的編輯，$D$ 等於各筆插入與刪除的 UTF-16 長度差總和。嚴格位於第一筆編輯前的合法位置保有原座標，因為它前面的字元完整保留。嚴格位於最後一筆編輯後的位置 $p$ 會移至 $p+D$，因為所有長度差都出現在它之前。端點可能因游標偏向而有兩種映射，仍交由文件核心處理。[位置映射](../../apps/frontend/src/features/visual-editor/schema.ts)
+
+同一台機器的 Chrome 對每份文件輸入 20 次交錯的 ASCII 與「雪」，並核對內容與版本。開啟上述位置換算前後，100、500、2,000 個儲存格的同步輸入 p95 分別從 5.8、14.8、62.0 ms 降至 4.6、7.5、44.2 ms。兩次量測均使用此分支已修改的文件核心。計時範圍從派送編輯交易到同步更新返回，尚未涵蓋輸入法、桌面宿主與螢幕繪製。[瀏覽器基準](../../apps/frontend/tests/performance/visual-runtime.ts)
+
+## SyncTeX 頁面索引
+
+對任何成功建構的索引，每個頁面所保存的索引值 $i$ 皆指向該頁具有來源路徑且行號非零的記錄。空索引使此命題平凡成立。每次建構迭代先保存目前的記錄數 $i$，再將記錄附加到位置 $i$。只有來源路徑存在且行號非零才把 $i$ 加入該記錄的頁面清單。往後的迭代只會附加記錄，已保存的位置與來源對應保持有效。欄位為私有，查詢以共享參照讀取已建構的索引。[建構與查詢](../../crates/document-core/src/synctex.rs)
+
+## SyncTeX 有向寬度與反向搜尋
+
+「所有排版記錄的寬度都非負」有實際反例。修復提交 `a5dddcf` 收錄的 XeTeX 中文標點記錄具有寬度 $-422052$。設水平起點為 $x$、有向寬度為 $w$，則水平覆蓋區間為 $[\min(x,x+w),\max(x,x+w)]$。對任一查詢點，在兩個軸上分別夾至閉區間，可分別最小化兩個平方距離項，因此所得點也是矩形內歐氏距離最近的點。解析時已驗證端點，查詢也會拒絕非有限數與絕對值大於 $10^{12}$ 的座標。兩個座標差的絕對值至多為 $2\times10^{12}$，故距離為有限數。此推導涵蓋負寬、零寬及退化為單點的記錄。[實作](../../crates/document-core/src/synctex.rs) · [含競爭記錄的屬性測試](../../crates/document-core/tests/synctex.rs)
+
+## Windows 檔案讀取的大小上界
+
+每輪開始時，累積長度至多為讀取上限。初值為零，且只有在新長度通過上限檢查後才會附加資料，因此可由歸納法得證。上限至多 64 MiB，單次 ReadFile 的緩衝區為 64 KiB，故相加至多為 67,174,400，在支援的 32 位元與 64 位元 Windows 都能以 usize 表示。初次查詢的大小已通過同一上限，轉為 usize 亦可精確表示。讀取完成時仍需比對實際長度與最終檔案大小。[實作](../../apps/desktop-tauri/src/platform/windows_files.rs)
+
+## 分塊串流雜湊與全檔讀取的等價性
+
+令檔案內容位元組序列為 $B=b_1\|\cdots\|b_k$，各區塊滿足 $|b_i|\le 65536$。SHA-256 的壓縮狀態滿足結合律：依序呼叫 `hasher.update(b_i)` 等價於一次呼叫 `hasher.update(B)`。函式 `hash_from_handle` 僅配置單一 64 KiB 堆疊緩衝區（$O(1)$ 記憶體），先對 `file_id` 與長度前綴做域分離，再串流吸收各區塊，完成後二次核對 `after_id == identity && after_size == total && total == size`。若讀取期間檔案被覆寫或截斷，二次核對即拒絕並回報衝突，不會產生過期版本雜湊。存檔衝突檢查（`write_file_internal`、`delete_file_if_revision_internal`）與編譯後磁碟快照核對（`validate_compile_snapshot_excluding`）全面改用此串流雜湊，將尖峰記憶體從 $O(|B|)$（最高 64 MiB）降至常數 64 KiB。[串流實作](../../apps/desktop-tauri/src/platform/windows_files.rs) · [快照 $O(1)$ 雜湊對照](../../apps/desktop-tauri/src/services/filesystem.rs) · [邊界屬性測試](../../apps/desktop-tauri/tests/unit/windows_files.rs)
+
+## 內容定址編譯產物快取與失效邊界
+
+設編譯輸入元組 $K=(\text{owner},\text{engine},\text{entry},\text{exe}_{\text{path,len,mtime}},\text{profile},\text{args},\text{env},\text{search\_paths},\text{entries},\text{files},\text{date}?)$。快取鍵 $h(K)$ 以長度前綴與域分離 SHA-256 計算，對任兩組不相等的輸入（包含任一 `.tex`/`.bib`/`.sty`/`.cls`/字型/圖片位元組、覆蓋層、編譯器二進位修改時間或目錄結構變更）在抗碰撞假設下必得不同鍵值。快取上限為 8 筆與 64 MiB，每次插入前驅逐最久未使用項，且在 `revoke_owner`、`close_workspace`、`shutdown` 時即時清除對應項目。命中快取仍強制執行 `validate_compile_snapshot_excluding` 與 `commit_compile_outputs`，不跳過任何安全或輸出契約。
+
+**反例與 fail-closed 邊界**：
+1. **非決定性 TeX 原語**：輸入含 `\time`、`\pdfcreationdate`、`\pdffilemoddate`、`\pdfrandomseed`、`\pdfuniformdeviate`、`\pdfnormaldeviate`、`\uniformdeviate`、`\normaldeviate`、`\randomseed` 或 `\write18` 時，相同輸入在不同時間執行會產生不同 PDF；系統直接回傳 `None` 停用快取。
+2. **跨日編譯**：輸入含 `\today`、`\year`、`\month`、`\day`（含 `document-date.ts` 自動日期巨集）時，隔日輸出不同；系統透過 `GetLocalTime` 將本地 `(year, month, day)` 納入雜湊鍵，同日可重用、跨日自動失效。
+3. **自訂設定檔與有狀態測試模擬器**：`CompileProfile::Custom` 與預設 `MockProcessExecutor` 無法靜態保證純函數性，一律 fail-closed 不進快取。[快取實作與單元屬性測試](../../apps/desktop-tauri/src/services/compile_service/cache.rs) · [依賴失效整合測試](../../apps/desktop-tauri/tests/unit/compile_service.rs)
+
+## 延遲尾移視覺投影與視窗化 DOM 裝飾
+
+設單一儲存格索引 $i$ 發生來源長度變化 $\Delta$，且對所有 $j>i$ 的儲存格其來源座標皆嚴格大於編輯尾端（即 `monotonicAfter` 成立）。以弱表保存 `TailShift { afterIndex: i, delta: \Delta }` 後，對任意索引 $k$，其偏移總和為 $\delta(k)=\sum_{\text{afterIndex}<k}\text{delta}$。對 $k\le i$，偏移為 $0$，屬性與區段完全不變；對 $k>i$，每個起迄點恰好平移 $\Delta$，與完整重新解析 `projectVisual` 之結果逐欄位相等（歸納於編輯步數 $t$）。透過 `projectedBlockAt` / `projectedSegmentsAt` / `projectedCellBoundAt` 延遲查詢，單鍵輸入從 $O(N)$ 降至 $O(1)$，且當呼叫端讀取 `.document`/`.segments`/`.cellBounds` 時自動物化為完全等價的結構。
+
+**反例**：若在 UTF-16 代理對（例如 `𠀀`）內部插入，`prepareVisualEdit` 必拋出 `VISUAL_INLINE_BOUNDARY` 拒絕切分純量。
+
+**DOM 裝飾視窗化**：移除 2,000 個頂層 `Decoration.node`，改由 `syncAllCellDomAttributes` 與 $O(1)$ 的 `syncSelectedCellDomClass` 直接維護 DOM 屬性；儲存格數 $>64$ 時，邊界與拖曳把手 `Decoration.widget` 僅渲染於選取儲存格前後 $\pm 32$ 視窗內（$\le 64$ 格保持全量渲染）。2,000 格基準中，單鍵 `dispatch + refresh` 由 **50.50 ms 降至 1.71 ms（29.5×）**。[投影實作](../../apps/frontend/src/features/visual-editor/schema.ts) · [視圖實作](../../apps/frontend/src/features/visual-editor/view.ts) · [隨機 Unicode/CRLF 等價屬性測試](../../apps/frontend/tests/editor/history-properties.test.ts)
+
+## 工作區搜尋快取與 NTFS 同刻度寫入反例
+
+工作區搜尋以 `(FileIdentity, RelativePath)` 為鍵，比對 `FileStamp { file_size, last_write_time_100ns }` 決定是否重用快取位元組，並限制快取總量 $\le 32\text{ MiB}$（LRU 驅逐）且於檔案新增、搬移、複製、刪除時主動失效。
+
+**反例（NTFS Racy-Mtime）**：若檔案在寫入後的同一個 NTFS 時間刻度內被原地覆寫為相同位元組長度，`FileIdentity`、`file_size` 與 `last_write_time` 三者皆相同，單純比對 stamp 會回傳舊內容。因此快取強制加入 25 ms 安全視窗（`RACY_FILETIME_WINDOW_TICKS = 250_000`）：凡 `now - last_write_time <= 25ms` 的檔案一律視為可能競爭中，直接從磁碟重讀而不寫入或命中快取。[實作與屬性測試](../../apps/desktop-tauri/src/services/workspace_files.rs) · [檔案時間戳查詢](../../apps/desktop-tauri/src/platform/file_identity.rs)
+
+時間視窗只處理近期寫入。若外部程式將舊檔同長度覆寫，再還原原時間戳，仍可能命中舊資料。對非零時間戳 t，當 now ≤ t 時飽和減法為零，當 now > t 時差值精確，故快取讀寫條件恰為 now > t + 250000（以數學整數計）。邊界測試以 u128 加法驗證。
+
+**搜尋反例**：以 ASCII 位元組比較時，查詢 k 會漏掉 K。Unicode 小寫轉換不新增或移除 CR、LF，且換行會中斷希臘字母 Σ 的大小寫上下文，因此整份轉換後逐行配對可保留原行號、預覽及逐行小寫搜尋結果。測試使用 K、İ、ΟΣ、雪與混合換行。
+
+## 冷啟動延遲初始化與執行緒安全性
+
+`FrontendCompileState` 與 `FrontendDraftState` 改用 `OnceLock<Result<Service, Error>>`，首次視窗建立不阻塞於 `PATH` 掃描或背景編譯執行緒啟動，改於 `setup_main_window` 後在背景執行緒 `modutex-startup-warmup` 預熱。由 `OnceLock::get_or_init` 語意保證至多初始化一次、跨執行緒安全且錯誤結果可穩定傳遞；前端 `App.svelte` 亦將 `desktop.ts` 與 `workspace-files.ts` 解耦並於開啟工作台前動態預熱工作台模組，維持靜態啟動閉包低於 100 KiB 門檻。[編譯狀態](../../apps/desktop-tauri/src/state/compile.rs) · [草稿狀態](../../apps/desktop-tauri/src/state/draft.rs) · [啟動流程](../../apps/desktop-tauri/src/lib.rs) · [前端入口](../../apps/frontend/src/App.svelte)
+
+## 歷史修復屬性測試對照
+
+截至 5e620a9 的 216 筆提交（含 83 筆 `fix-labelled` 及所有 CI／封裝／授權／測試基礎設施修復）均已完成審查並登錄於 [perf-history.csv](perf-history.csv)，表中包含傳統回歸測試與合併記錄，尚無逐一證明每個歷史錯誤都能讓對應屬性失敗。新增套件如下。
+
+- **文件核心與 SyncTeX**：[history_properties.rs](../../crates/document-core/tests/history_properties.rs)（解析樹包含與無重疊、前言 `\title`、隨機 UTF-16/CRLF 編輯模型等價性、負寬度 SyncTeX 反向搜尋）
+- **桌面編譯快取與串流雜湊**：[cache.rs](../../apps/desktop-tauri/src/services/compile_service/cache.rs)、[compile_service.rs](../../apps/desktop-tauri/tests/unit/compile_service.rs)、[windows_files.rs](../../apps/desktop-tauri/tests/unit/windows_files.rs)、[workspace_files.rs](../../apps/desktop-tauri/src/services/workspace_files.rs)
+- **前端視覺編輯、格式化與編譯前處理**：[history-properties.test.ts](../../apps/frontend/tests/editor/history-properties.test.ts)（延遲投影等價性、摘要格式化、雙語/日期/頁邊距冪等性、程式碼跳脫與換行、預覽狀態與診斷範圍、數學目錄與表格往返）
+- **CI、封裝、授權與測試執行器**：[history-infra-properties.test.mjs](../../tests/scripts/history-infra-properties.test.mjs)

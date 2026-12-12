@@ -770,108 +770,49 @@ pub fn pair_and_coalesce_records(records: &[ParsedNotifyRecord]) -> Vec<WatchBat
         }
     }
 
+    let flush_pending_old =
+        |pending_old: &mut Option<RelativePath>,
+         index_by_path: &mut HashMap<RelativePath, usize>,
+         items: &mut Vec<WatchBatchItem>| {
+            if let Some(prev_old) = pending_old.take() {
+                upsert(index_by_path, items, prev_old, FileEventKind::Removed, None);
+            }
+        };
+
     for record in records {
         match record.action {
             RawNotifyAction::RenamedOldName => {
-                if let Some(prev_old) = pending_old.take() {
-                    upsert(
-                        &mut index_by_path,
-                        &mut items,
-                        prev_old,
-                        FileEventKind::Removed,
-                        None,
-                    );
-                }
+                flush_pending_old(&mut pending_old, &mut index_by_path, &mut items);
                 pending_old = Some(record.path.clone());
             }
             RawNotifyAction::RenamedNewName => {
                 if let Some(old_path) = pending_old.take() {
                     if old_path == record.path {
-                        upsert(
-                            &mut index_by_path,
-                            &mut items,
-                            record.path.clone(),
-                            FileEventKind::Changed,
-                            None,
-                        );
+                        upsert(&mut index_by_path, &mut items, record.path.clone(), FileEventKind::Changed, None);
                     } else {
                         let origin = index_by_path
                             .get(&old_path)
                             .and_then(|&idx| items[idx].renamed_from.clone())
                             .unwrap_or_else(|| old_path.clone());
-                        upsert(
-                            &mut index_by_path,
-                            &mut items,
-                            old_path,
-                            FileEventKind::Removed,
-                            None,
-                        );
-                        upsert(
-                            &mut index_by_path,
-                            &mut items,
-                            record.path.clone(),
-                            FileEventKind::Changed,
-                            Some(origin),
-                        );
+                        upsert(&mut index_by_path, &mut items, old_path, FileEventKind::Removed, None);
+                        upsert(&mut index_by_path, &mut items, record.path.clone(), FileEventKind::Changed, Some(origin));
                     }
                 } else {
-                    upsert(
-                        &mut index_by_path,
-                        &mut items,
-                        record.path.clone(),
-                        FileEventKind::Changed,
-                        None,
-                    );
+                    upsert(&mut index_by_path, &mut items, record.path.clone(), FileEventKind::Changed, None);
                 }
             }
             RawNotifyAction::Added | RawNotifyAction::Modified => {
-                if let Some(prev_old) = pending_old.take() {
-                    upsert(
-                        &mut index_by_path,
-                        &mut items,
-                        prev_old,
-                        FileEventKind::Removed,
-                        None,
-                    );
-                }
-                upsert(
-                    &mut index_by_path,
-                    &mut items,
-                    record.path.clone(),
-                    FileEventKind::Changed,
-                    None,
-                );
+                flush_pending_old(&mut pending_old, &mut index_by_path, &mut items);
+                upsert(&mut index_by_path, &mut items, record.path.clone(), FileEventKind::Changed, None);
             }
             RawNotifyAction::Removed => {
-                if let Some(prev_old) = pending_old.take() {
-                    upsert(
-                        &mut index_by_path,
-                        &mut items,
-                        prev_old,
-                        FileEventKind::Removed,
-                        None,
-                    );
-                }
-                upsert(
-                    &mut index_by_path,
-                    &mut items,
-                    record.path.clone(),
-                    FileEventKind::Removed,
-                    None,
-                );
+                flush_pending_old(&mut pending_old, &mut index_by_path, &mut items);
+                upsert(&mut index_by_path, &mut items, record.path.clone(), FileEventKind::Removed, None);
             }
         }
     }
 
-    if let Some(prev_old) = pending_old.take() {
-        upsert(
-            &mut index_by_path,
-            &mut items,
-            prev_old,
-            FileEventKind::Removed,
-            None,
-        );
-    }
+    flush_pending_old(&mut pending_old, &mut index_by_path, &mut items);
 
     items
 }

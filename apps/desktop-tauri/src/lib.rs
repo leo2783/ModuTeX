@@ -391,8 +391,9 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            let setup_started = std::time::Instant::now();
             #[cfg(all(windows, target_arch = "x86_64"))]
-            {
+            let warmup_handles = {
                 let data_dir = app.path().app_data_dir()?;
                 std::fs::create_dir_all(&data_dir)?;
 
@@ -406,6 +407,8 @@ pub fn run() {
                 let draft =
                     state::draft::FrontendDraftState::from_app(app, shared_filesystem.clone())
                         .map_err(std::io::Error::other)?;
+                let compile_warmup = compile.clone();
+                let draft_warmup = draft.clone();
                 let terminal = state::terminal::FrontendTerminalState::new(
                     shared_filesystem.clone(),
                     app.handle().clone(),
@@ -466,15 +469,27 @@ pub fn run() {
                 if !app.manage(mcp_runtime) {
                     return Err(std::io::Error::other("McpRuntime is already managed").into());
                 }
-            }
+                (compile_warmup, draft_warmup)
+            };
             setup_main_window(app, &startup_open_paths)?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                let (compile_warmup, draft_warmup) = warmup_handles;
+                let _ = std::thread::Builder::new()
+                    .name("modutex-startup-warmup".to_owned())
+                    .spawn(move || {
+                        compile_warmup.warm_up();
+                        draft_warmup.warm_up();
+                    });
+            }
+            let _ = setup_started.elapsed();
             #[cfg(feature = "g1-prototypes")]
             commands::prototype::setup(app)?;
             Ok(())
         });
 
     // Register the same owner-fenced frontend commands in the normal and prototype builds.
-    #[cfg(all(windows, target_arch = "x86_64", feature = "g1-prototypes"))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         host_health,
         commands::frontend_window::frontend_new_window,
@@ -546,82 +561,10 @@ pub fn run() {
         commands::frontend_compile_config::frontend_get_mcp_compile_command_permission,
         #[cfg(feature = "mcp")]
         commands::frontend_compile_config::frontend_set_mcp_compile_command_permission,
+        #[cfg(feature = "g1-prototypes")]
         commands::prototype::prototype_bytes,
+        #[cfg(feature = "g1-prototypes")]
         commands::prototype::prototype_pdf
-    ]);
-
-    #[cfg(all(windows, target_arch = "x86_64", not(feature = "g1-prototypes")))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        host_health,
-        commands::frontend_window::frontend_new_window,
-        #[cfg(feature = "mcp")]
-        commands::mcp::frontend_mcp_set_enabled,
-        #[cfg(feature = "mcp")]
-        commands::mcp::frontend_mcp_reply,
-        commands::frontend_files::frontend_open_workspace,
-        commands::frontend_files::frontend_take_pending_open,
-        commands::frontend_files::frontend_list_recent,
-        commands::frontend_files::frontend_open_recent,
-        commands::frontend_files::frontend_remove_recent,
-        commands::frontend_files::frontend_list_files,
-        commands::frontend_files::frontend_read_file,
-        commands::frontend_files::frontend_take_file_pdf,
-        commands::frontend_files::frontend_write_file,
-        commands::frontend_files::frontend_save_as,
-        commands::frontend_files::frontend_watch_start,
-        commands::frontend_files::frontend_watch_stop,
-        commands::frontend_files::frontend_close_workspace,
-        commands::frontend_compile::frontend_start_compile,
-        commands::frontend_compile::frontend_compile_result,
-        commands::frontend_compile::frontend_cancel_compile,
-        commands::frontend_compile::frontend_take_compile_pdf,
-        commands::frontend_compile::frontend_take_compile_synctex,
-        commands::frontend_source_format::frontend_format_latex,
-        commands::frontend_draft::frontend_draft_compile,
-        commands::frontend_draft::frontend_draft_typeset_paragraph,
-        commands::frontend_draft::frontend_draft_stop,
-        commands::frontend_draft::frontend_draft_takeover,
-        commands::frontend_draft::frontend_draft_save_pdf,
-        commands::frontend_files::frontend_workspace_files_tree,
-        commands::frontend_files::frontend_workspace_files_scan,
-        commands::frontend_files::frontend_workspace_files_search,
-        commands::frontend_files::frontend_workspace_files_cancel,
-        commands::frontend_files::frontend_workspace_files_stat,
-        commands::frontend_files::frontend_workspace_files_create_file,
-        commands::frontend_files::frontend_workspace_files_create_directory,
-        commands::frontend_files::frontend_workspace_files_move,
-        commands::frontend_files::frontend_workspace_files_rename,
-        commands::frontend_files::frontend_workspace_files_copy,
-        commands::frontend_files::frontend_workspace_files_recycle,
-        commands::frontend_files::frontend_workspace_files_delete,
-        commands::frontend_files::frontend_workspace_files_undo_delete,
-        commands::frontend_files::frontend_workspace_files_reveal,
-        commands::frontend_terminal::frontend_terminal_availability,
-        commands::frontend_terminal::frontend_terminal_spawn,
-        commands::frontend_terminal::frontend_terminal_input,
-        commands::frontend_terminal::frontend_terminal_resize,
-        commands::frontend_terminal::frontend_terminal_kill,
-        commands::frontend_git::frontend_git_availability,
-        commands::frontend_git::frontend_git_status,
-        commands::frontend_git::frontend_git_diff,
-        commands::frontend_git::frontend_git_log,
-        commands::frontend_git::frontend_git_show,
-        commands::frontend_git::frontend_git_init,
-        commands::frontend_git::frontend_git_stage,
-        commands::frontend_git::frontend_git_unstage,
-        commands::frontend_git::frontend_git_discard,
-        commands::frontend_git::frontend_git_commit,
-        commands::frontend_git::frontend_git_user_name,
-        commands::frontend_compile_config::frontend_get_compile_config,
-        commands::frontend_compile_config::frontend_update_compile_config,
-        commands::frontend_settings::frontend_settings_read,
-        commands::frontend_settings::frontend_settings_set,
-        commands::frontend_settings::frontend_settings_reset,
-        commands::frontend_settings::frontend_settings_import,
-        #[cfg(feature = "mcp")]
-        commands::frontend_compile_config::frontend_get_mcp_compile_command_permission,
-        #[cfg(feature = "mcp")]
-        commands::frontend_compile_config::frontend_set_mcp_compile_command_permission,
     ]);
 
     #[cfg(feature = "g1-prototypes")]
@@ -642,6 +585,10 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running the ModuTeX desktop host");
 }
+
+#[cfg(test)]
+#[path = "../tests/helpers/test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "../tests/unit/lib.rs"]

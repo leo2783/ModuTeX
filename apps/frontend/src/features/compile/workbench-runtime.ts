@@ -10,7 +10,7 @@ import type {
 	ReadReceipt,
 	WorkspaceInfo
 } from '@modutex/frontend-contracts';
-import type { SourceDocument, SourcePatch, SourceSpan } from '../document-core/core.ts';
+import { parseSource, type SourceDocument, type SourcePatch, type SourceSpan } from '../document-core/core.ts';
 import type { FileDesktopPort } from '../files/desktop.ts';
 import type { TemplateId } from '../files/templates.ts';
 import type { WorkspaceFilesPort, WorkspaceFilesTask } from '../files/workspace-files.ts';
@@ -1057,25 +1057,47 @@ async function openIncludedSynctex(
 		(host.source?.version ?? null) !== versionBefore ||
 		host.revision !== revisionBefore || host.dirty !== dirtyBefore) return;
 	if (!host.synctexIndex || host.synctexIndex !== index || !host.pdfIdentity || !sameCompileIdentity(index.identity, host.pdfIdentity)) return;
+	await openWorkspaceFileAtLocation(host, port, owner, targetPath, { line: loc.line, utf16Column: loc.column }, (ticket) =>
+		!host.lifetime.signal.aborted &&
+		ticket === host.sourceTicket &&
+		host.workspace === owner &&
+		!!host.synctexIndex &&
+		host.synctexIndex === index &&
+		!!host.pdfIdentity &&
+		sameCompileIdentity(index.identity, host.pdfIdentity) &&
+		host.source === sourceBefore &&
+		host.sourceName === sourceNameBefore &&
+		(host.source?.version ?? null) === versionBefore &&
+		host.revision === revisionBefore &&
+		host.dirty === dirtyBefore
+	);
+}
+
+async function openWorkspaceFileAtLocation(
+	host: WorkbenchRuntimeHost,
+	port: FileDesktopPort,
+	owner: WorkspaceInfo,
+	targetPath: string,
+	location: { readonly line: number; readonly utf16Column: number | null },
+	isStillCurrent: (ticket: number) => boolean
+): Promise<void> {
 	const ticket = host.nextSourceTicket();
 	host.opening = true;
 	host.errorState = null;
 	try {
 		const receipt = await port.readFile({ workspaceId: owner.id, path: targetPath });
-		if (host.lifetime.signal.aborted || ticket !== host.sourceTicket || host.workspace !== owner) return;
-		if (!host.synctexIndex || host.synctexIndex !== index || !host.pdfIdentity || !sameCompileIdentity(index.identity, host.pdfIdentity)) return;
-		if (host.source !== sourceBefore || host.sourceName !== sourceNameBefore ||
-			(host.source?.version ?? null) !== versionBefore ||
-			host.revision !== revisionBefore || host.dirty !== dirtyBefore) return;
+		if (!isStillCurrent(ticket)) return;
 		const { readSourceBytes } = await import('../files/read.ts');
-		const reloaded = readSourceBytes(receipt.bytes,
+		const reloaded = readSourceBytes(
+			receipt.bytes,
 			receipt.documentId !== null && receipt.documentVersion !== null
 				? { documentId: receipt.documentId, version: receipt.documentVersion }
-				: undefined);
-		if (host.lifetime.signal.aborted || ticket !== host.sourceTicket || host.workspace !== owner) return;
+				: undefined
+		);
+		if (!isStillCurrent(ticket)) return;
 		host.acceptDiskSource(reloaded, targetPath, receipt.revision);
 		host.diagnosticNavigation = {
-			location: { line: loc.line, utf16Column: loc.column },
+			location,
 			documentId: reloaded.documentId,
 			documentVersion: reloaded.version,
 			sequence: host.nextDiagnosticNavigationSequence()
@@ -1084,7 +1106,7 @@ async function openIncludedSynctex(
 		host.route = 'workbench';
 		window.location.hash = '#/workbench';
 	} catch (value) {
-		if (ticket === host.sourceTicket && host.workspace === owner) {
+		if (ticket === host.sourceTicket && isStillCurrent(ticket)) {
 			host.errorState = fileErrorDescriptor(value);
 		}
 	} finally {
@@ -1153,7 +1175,12 @@ export async function runCompileSource(host: WorkbenchRuntimeHost): Promise<void
 	}
 	if (config.profile === 'managed' && path === host.sourceName) {
 		const document = host.source;
-		const patches = mergePreparationPatches(planDefaultBilingualPatches(document), planCodeWrappingPatches(document), planFooterSpacePatch(document.read()));
+		const text = document.read(), parsed = parseSource(document);
+		const patches = mergePreparationPatches(
+			planDefaultBilingualPatches(document, text, parsed),
+			planCodeWrappingPatches(document, parsed),
+			planFooterSpacePatch(text)
+		);
 		if (patches.length) {
 			if (!host.sourceViewInstance?.applySourcePatches?.(document, patches)) {
 				host.compileNoticeState = ['無法準備文件排版，請完成目前編輯後再編譯。', 'Unable to prepare document typesetting. Finish the current edit and compile again.'];
@@ -1181,6 +1208,7 @@ export async function runCompileSource(host: WorkbenchRuntimeHost): Promise<void
 	const editorPath = host.sourceName;
 	const editorRevision = host.revision;
 	let compileReceipt: ReadReceipt;
+	void import('pdfjs-dist').catch(() => {});
 	try {
 		compileReceipt = await port.readFile({ workspaceId: owner.id, path });
 	} catch (value) {
@@ -1421,38 +1449,9 @@ async function openIncludedDiagnostic(
 		return;
 	}
 	if (!diagnosticContextIsCurrent(host, context)) return;
-	const ticket = host.nextSourceTicket();
-	host.opening = true;
-	host.errorState = null;
-	try {
-		const receipt = await port.readFile({ workspaceId: context.owner.id, path });
-		if (!diagnosticContextIsCurrent(host, context, ticket)) return;
-		const { readSourceBytes } = await import('../files/read.ts');
-		const reloaded = readSourceBytes(receipt.bytes,
-			receipt.documentId !== null && receipt.documentVersion !== null
-				? { documentId: receipt.documentId, version: receipt.documentVersion }
-				: undefined);
-		if (!diagnosticContextIsCurrent(host, context, ticket)) return;
-		host.acceptDiskSource(reloaded, path, receipt.revision);
-		host.diagnosticNavigation = {
-			location: { line: diagnostic.line, utf16Column: null },
-			documentId: reloaded.documentId,
-			documentVersion: reloaded.version,
-			sequence: host.nextDiagnosticNavigationSequence()
-		};
-		host.workbenchPane = 'document';
-		host.route = 'workbench';
-		window.location.hash = '#/workbench';
-	} catch (value) {
-		if (ticket === host.sourceTicket && diagnosticContextIsCurrent(host, context, ticket)) {
-			host.errorState = fileErrorDescriptor(value);
-		}
-	} finally {
-		if (!host.lifetime.signal.aborted && ticket === host.sourceTicket) {
-			host.opening = false;
-			void host.drainWorkspaceWatch();
-		}
-	}
+	await openWorkspaceFileAtLocation(host, port, context.owner, path, { line: diagnostic.line, utf16Column: null }, (ticket) =>
+		diagnosticContextIsCurrent(host, context, ticket)
+	);
 }
 
 export async function runDrainPendingOpenRequests(host: WorkbenchRuntimeHost): Promise<void> {

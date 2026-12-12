@@ -26,8 +26,7 @@ function preamblePatch(source: SourceDocument, parsed: SourceProjection): Source
 }
 
 /** Prepare supported listings in the document body and recognized column layouts. */
-export function planCodeWrappingPatches(source: SourceDocument): readonly SourcePatch[] {
-	const parsed = parseSource(source);
+export function planCodeWrappingPatches(source: SourceDocument, parsed = parseSource(source)): readonly SourcePatch[] {
 	const documents = parsed.nodes.filter(node => node.kind === 'environment' && node.name === 'document');
 	if (documents.length !== 1 || !documents[0]?.content || parsed.issues.length) return [];
 	const patches: SourcePatch[] = [];

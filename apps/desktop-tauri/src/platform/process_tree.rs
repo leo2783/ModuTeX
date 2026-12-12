@@ -692,15 +692,13 @@ pub(crate) fn run(
 mod windows_impl {
     use super::*;
     use std::{
-        cell::UnsafeCell,
         ffi::{c_void, OsStr},
         fs,
-        mem::{self, MaybeUninit},
+        mem,
         os::windows::ffi::OsStrExt,
         path::Path,
         ptr,
         sync::{
-            atomic::AtomicU8,
             mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
             Condvar, Mutex, MutexGuard, OnceLock,
         },
@@ -738,10 +736,6 @@ mod windows_impl {
     const MAX_COMMAND_LINE_UTF16: usize = 32_767;
     const ERROR_BROKEN_PIPE: i32 = 109;
     const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
-    const SLOT_FREE: u8 = 0;
-    const SLOT_RESERVED: u8 = 1;
-    const SLOT_READY: u8 = 2;
-    const SLOT_PROCESSING: u8 = 3;
     const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
     const MAX_PATH: usize = 260;
     const SESSION_CHANNEL_CAPACITY: usize = 16;
@@ -3250,27 +3244,15 @@ mod windows_impl {
         }
     }
 
-    struct CleanupSlot {
-        state: AtomicU8,
-        payload: UnsafeCell<MaybeUninit<OwnedCleanupState>>,
+    enum CleanupSlot {
+        Free,
+        Reserved,
+        Ready(OwnedCleanupState),
+        Processing,
     }
-
-    impl CleanupSlot {
-        fn new() -> Self {
-            Self {
-                state: AtomicU8::new(SLOT_FREE),
-                payload: UnsafeCell::new(MaybeUninit::uninit()),
-            }
-        }
-    }
-
-    // SAFETY: a slot's atomic state grants exclusive payload access. A reserver
-    // writes only while RESERVED; the worker claims READY before reading and
-    // writes again only while PROCESSING. FREE is published after destruction.
-    unsafe impl Sync for CleanupSlot {}
 
     struct HostCleanupSupervisor {
-        slots: [CleanupSlot; MAX_SUPERVISED_CLEANUPS],
+        slots: Mutex<[CleanupSlot; MAX_SUPERVISED_CLEANUPS]>,
         wake_lock: Mutex<()>,
         wake: Condvar,
         worker: Mutex<Option<JoinHandle<()>>>,
@@ -3281,7 +3263,7 @@ mod windows_impl {
 
     fn host_supervisor() -> &'static HostCleanupSupervisor {
         HOST_SUPERVISOR.get_or_init(|| HostCleanupSupervisor {
-            slots: std::array::from_fn(|_| CleanupSlot::new()),
+            slots: Mutex::new(std::array::from_fn(|_| CleanupSlot::Free)),
             wake_lock: Mutex::new(()),
             wake: Condvar::new(),
             worker: Mutex::new(None),
@@ -3342,16 +3324,14 @@ mod windows_impl {
         }
 
         let supervisor = host_supervisor();
-        let slot = supervisor.slots.iter().position(|slot| {
-            slot.state
-                .compare_exchange(
-                    SLOT_FREE,
-                    SLOT_RESERVED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        });
+        let slot = {
+            let mut slots = lock_unpoisoned(&supervisor.slots);
+            let idx = slots.iter().position(|slot| matches!(slot, CleanupSlot::Free));
+            if let Some(i) = idx {
+                slots[i] = CleanupSlot::Reserved;
+            }
+            idx
+        };
         let Some(slot) = slot else {
             return Err(ProcessError::simple(
                 ProcessErrorKind::CleanupCapacityExceeded,
@@ -3364,9 +3344,7 @@ mod windows_impl {
         #[cfg(not(test))]
         let startup = ensure_supervisor_started(supervisor);
         if let Err(detail) = startup {
-            supervisor.slots[slot]
-                .state
-                .store(SLOT_FREE, Ordering::Release);
+            lock_unpoisoned(&supervisor.slots)[slot] = CleanupSlot::Free;
             return Err(ProcessError::simple(
                 ProcessErrorKind::CleanupSupervisorUnavailable,
                 detail,
@@ -3404,10 +3382,13 @@ mod windows_impl {
 
     impl Drop for CleanupReservation {
         fn drop(&mut self) {
-            let slot = &self.supervisor.slots[self.slot];
-            let state = slot.state.load(Ordering::Acquire);
-            if state == SLOT_RESERVED || state == SLOT_PROCESSING {
-                slot.state.store(SLOT_FREE, Ordering::Release);
+            let mut slots = lock_unpoisoned(&self.supervisor.slots);
+            if matches!(
+                slots[self.slot],
+                CleanupSlot::Reserved | CleanupSlot::Processing
+            ) {
+                slots[self.slot] = CleanupSlot::Free;
+                drop(slots);
                 self.supervisor.wake.notify_all();
             }
         }
@@ -3423,13 +3404,7 @@ mod windows_impl {
         };
         let index = resources.reservation.slot;
         let supervisor = resources.reservation.supervisor;
-        let slot = &supervisor.slots[index];
-        // SAFETY: this state owns the slot's reservation. No worker can read the
-        // payload until READY is published below.
-        unsafe {
-            (*slot.payload.get()).write(state);
-        }
-        slot.state.store(SLOT_READY, Ordering::Release);
+        lock_unpoisoned(&supervisor.slots)[index] = CleanupSlot::Ready(state);
         supervisor.wake.notify_one();
     }
 
@@ -3437,33 +3412,23 @@ mod windows_impl {
         supervisor: &'static HostCleanupSupervisor,
         start: usize,
     ) -> Option<(usize, OwnedCleanupState)> {
+        let mut slots = lock_unpoisoned(&supervisor.slots);
         for offset in 0..MAX_SUPERVISED_CLEANUPS {
             let index = (start + offset) % MAX_SUPERVISED_CLEANUPS;
-            let slot = &supervisor.slots[index];
-            if slot
-                .state
-                .compare_exchange(
-                    SLOT_READY,
-                    SLOT_PROCESSING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                // SAFETY: the successful READY -> PROCESSING transition grants
-                // this worker exclusive access to the initialized payload.
-                let state = unsafe { (*slot.payload.get()).assume_init_read() };
-                return Some((index, state));
+            if matches!(slots[index], CleanupSlot::Ready(_)) {
+                let prev = std::mem::replace(&mut slots[index], CleanupSlot::Processing);
+                if let CleanupSlot::Ready(state) = prev {
+                    return Some((index, state));
+                }
             }
         }
         None
     }
 
     fn has_ready_cleanup(supervisor: &'static HostCleanupSupervisor) -> bool {
-        supervisor
-            .slots
+        lock_unpoisoned(&supervisor.slots)
             .iter()
-            .any(|slot| slot.state.load(Ordering::Acquire) == SLOT_READY)
+            .any(|slot| matches!(slot, CleanupSlot::Ready(_)))
     }
 
     fn wait_for_ready_cleanup(supervisor: &'static HostCleanupSupervisor) {

@@ -63,6 +63,26 @@ fn publish_delivery(
     Ok(FrontendDraftState::publishable_result(delivery, token))
 }
 
+async fn run_draft_blocking<T, F>(
+    window: &WebviewWindow,
+    files: &FrontendFilesState,
+    draft: &FrontendDraftState,
+    workspace_id: &crate::schemas::protocol::WorkspaceId,
+    worker_err: &'static str,
+    op: F,
+) -> Result<T, DraftError>
+where
+    T: Send + 'static,
+    F: FnOnce(FrontendDraftState, OwnerId) -> Result<T, DraftError> + Send + 'static,
+{
+    let owner = trusted_owner(window, files)?;
+    files.workspace_grant(&owner, workspace_id).map_err(|_| denied())?;
+    let runtime = draft.clone();
+    tauri::async_runtime::spawn_blocking(move || op(runtime, owner))
+        .await
+        .map_err(|_| DraftError::new(DraftErrorCode::Internal, worker_err))?
+}
+
 #[tauri::command]
 pub(crate) async fn frontend_draft_compile(
     window: WebviewWindow,
@@ -70,16 +90,11 @@ pub(crate) async fn frontend_draft_compile(
     draft: State<'_, FrontendDraftState>,
     request: DraftCompileRequest,
 ) -> Result<DraftDocumentResult, DraftError> {
-    let owner = trusted_owner(&window, &files)?;
-    files
-        .workspace_grant(&owner, &request.workspace_id)
-        .map_err(|_| denied())?;
-    let runtime = (*draft).clone();
-    let run_owner = owner.clone();
-    let delivery =
-        tauri::async_runtime::spawn_blocking(move || runtime.compile(&run_owner, request))
-            .await
-            .map_err(|_| DraftError::new(DraftErrorCode::Internal, "Draft worker failed."))??;
+    let ws = request.workspace_id.clone();
+    let delivery = run_draft_blocking(&window, &files, &draft, &ws, "Draft worker failed.", move |rt, owner| {
+        rt.compile(&owner, request)
+    })
+    .await?;
     let owner = trusted_owner(&window, &files)?;
     publish_delivery(&files, &draft, &owner, delivery)
 }
@@ -91,17 +106,16 @@ pub(crate) async fn frontend_draft_typeset_paragraph(
     draft: State<'_, FrontendDraftState>,
     request: DraftParagraphRequest,
 ) -> Result<DraftDocumentResult, DraftError> {
-    let owner = trusted_owner(&window, &files)?;
-    files
-        .workspace_grant(&owner, &request.workspace_id)
-        .map_err(|_| denied())?;
-    let runtime = (*draft).clone();
-    let run_owner = owner.clone();
-    let delivery = tauri::async_runtime::spawn_blocking(move || {
-        runtime.typeset_paragraph(&run_owner, request)
-    })
-    .await
-    .map_err(|_| DraftError::new(DraftErrorCode::Internal, "Draft paragraph worker failed."))??;
+    let ws = request.workspace_id.clone();
+    let delivery = run_draft_blocking(
+        &window,
+        &files,
+        &draft,
+        &ws,
+        "Draft paragraph worker failed.",
+        move |rt, owner| rt.typeset_paragraph(&owner, request),
+    )
+    .await?;
     let owner = trusted_owner(&window, &files)?;
     publish_delivery(&files, &draft, &owner, delivery)
 }
@@ -113,14 +127,11 @@ pub(crate) async fn frontend_draft_stop(
     draft: State<'_, FrontendDraftState>,
     request: DraftWorkspaceRequest,
 ) -> Result<DraftStopReceipt, DraftError> {
-    let owner = trusted_owner(&window, &files)?;
-    files
-        .workspace_grant(&owner, &request.workspace_id)
-        .map_err(|_| denied())?;
-    let runtime = (*draft).clone();
-    let stopped = tauri::async_runtime::spawn_blocking(move || runtime.stop(&owner, &request))
-        .await
-        .map_err(|_| DraftError::new(DraftErrorCode::Internal, "Draft stop worker failed."))??;
+    let ws = request.workspace_id.clone();
+    let stopped = run_draft_blocking(&window, &files, &draft, &ws, "Draft stop worker failed.", move |rt, owner| {
+        rt.stop(&owner, &request)
+    })
+    .await?;
     Ok(DraftStopReceipt { stopped })
 }
 
@@ -131,17 +142,16 @@ pub(crate) async fn frontend_draft_takeover(
     draft: State<'_, FrontendDraftState>,
     request: DraftWorkspaceRequest,
 ) -> Result<DraftTakeoverReceipt, DraftError> {
-    let owner = trusted_owner(&window, &files)?;
-    files
-        .workspace_grant(&owner, &request.workspace_id)
-        .map_err(|_| denied())?;
-    let runtime = (*draft).clone();
-    let preempted =
-        tauri::async_runtime::spawn_blocking(move || runtime.takeover(&owner, &request))
-            .await
-            .map_err(|_| {
-                DraftError::new(DraftErrorCode::Internal, "Draft takeover worker failed.")
-            })??;
+    let ws = request.workspace_id.clone();
+    let preempted = run_draft_blocking(
+        &window,
+        &files,
+        &draft,
+        &ws,
+        "Draft takeover worker failed.",
+        move |rt, owner| rt.takeover(&owner, &request),
+    )
+    .await?;
     Ok(DraftTakeoverReceipt { preempted })
 }
 
@@ -152,16 +162,16 @@ pub(crate) async fn frontend_draft_save_pdf(
     draft: State<'_, FrontendDraftState>,
     request: DraftSavePdfRequest,
 ) -> Result<DraftSavedPdfReceipt, DraftError> {
-    let owner = trusted_owner(&window, &files)?;
-    files
-        .workspace_grant(&owner, &request.workspace_id)
-        .map_err(|_| denied())?;
-    let runtime = (*draft).clone();
-    let write = tauri::async_runtime::spawn_blocking(move || runtime.save_pdf(&owner, request))
-        .await
-        .map_err(|_| {
-            DraftError::new(DraftErrorCode::Internal, "Draft PDF save worker failed.")
-        })??;
+    let ws = request.workspace_id.clone();
+    let write = run_draft_blocking(
+        &window,
+        &files,
+        &draft,
+        &ws,
+        "Draft PDF save worker failed.",
+        move |rt, owner| rt.save_pdf(&owner, request),
+    )
+    .await?;
     Ok(DraftSavedPdfReceipt { write })
 }
 

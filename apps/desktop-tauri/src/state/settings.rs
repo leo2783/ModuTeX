@@ -4,21 +4,21 @@
 //! recovery semantics from `apps/frontend/src/state/preferences.ts`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     error::Error,
     fmt,
     fs::{self},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::state::recent::{
-    atomic_write_store_bytes, bounded_read_store_bytes, check_path_not_symlink_or_reparse,
-    normalized_path_identity_key, resolve_host_data_dir, RecentErrorCode, RecentStoreError,
+    acquire_store_lock, atomic_write_store_bytes, bounded_read_store_bytes,
+    check_path_not_symlink_or_reparse, normalized_path_identity_key, resolve_host_data_dir,
+    RecentErrorCode, RecentStoreError,
 };
 
 /// File name for the v1 persistent settings store.
@@ -37,19 +37,6 @@ pub const MIN_SOURCE_FONT_SIZE: u8 = 12;
 pub const MAX_SOURCE_FONT_SIZE: u8 = 24;
 /// Default `sourceFontSize`.
 pub const DEFAULT_SOURCE_FONT_SIZE: u8 = 14;
-
-fn settings_locks() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn acquire_settings_lock(store_path: &Path) -> Arc<Mutex<()>> {
-    let key = normalized_path_identity_key(store_path);
-    let mut map = settings_locks()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Language {
@@ -447,7 +434,7 @@ impl SettingsStore {
     /// peer fields.
     pub fn read_preferences(&self) -> Result<ReadPreferencesResult, SettingsStoreError> {
         let store_path = self.store_path();
-        let lock = acquire_settings_lock(&store_path);
+        let lock = acquire_store_lock(&store_path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.read_preferences_locked()
     }
@@ -470,7 +457,7 @@ impl SettingsStore {
         F: FnMut(&Path, &Path) -> io::Result<()>,
     {
         let store_path = self.store_path();
-        let lock = acquire_settings_lock(&store_path);
+        let lock = acquire_store_lock(&store_path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let mut current = self.read_preferences_locked()?.preferences;
@@ -483,7 +470,7 @@ impl SettingsStore {
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), SettingsStoreError> {
         preferences.validate()?;
         let store_path = self.store_path();
-        let lock = acquire_settings_lock(&store_path);
+        let lock = acquire_store_lock(&store_path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // Verify existing store is not a malformed top-level schema before overwriting.
@@ -494,7 +481,7 @@ impl SettingsStore {
     /// Restores default preferences atomically and re-reads actual disk state.
     pub fn restore_defaults(&self) -> Result<ReadPreferencesResult, SettingsStoreError> {
         let store_path = self.store_path();
-        let lock = acquire_settings_lock(&store_path);
+        let lock = acquire_store_lock(&store_path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let _ = self.read_preferences_locked()?;
@@ -524,7 +511,7 @@ impl SettingsStore {
         }
 
         let store_path = self.store_path();
-        let lock = acquire_settings_lock(&store_path);
+        let lock = acquire_store_lock(&store_path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if bounded_read_store_bytes(&store_path, &self.data_dir, MAX_SETTINGS_STORE_BYTES)?
@@ -688,7 +675,7 @@ impl SettingsStore {
         operation: impl FnOnce(bool) -> Result<T, String>,
     ) -> Result<T, String> {
         let path = self.data_dir.join(MCP_PERMISSION_STORE_FILENAME);
-        let lock = acquire_settings_lock(&path);
+        let lock = acquire_store_lock(&path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let allowed = self
             .read_mcp_compile_command_allowed_locked()
@@ -701,7 +688,7 @@ impl SettingsStore {
     /// directory and path checks as the other SettingsStore files.
     pub fn mcp_compile_command_allowed(&self) -> Result<bool, SettingsStoreError> {
         let path = self.data_dir.join(MCP_PERMISSION_STORE_FILENAME);
-        let lock = acquire_settings_lock(&path);
+        let lock = acquire_store_lock(&path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.read_mcp_compile_command_allowed_locked()
     }
@@ -711,7 +698,7 @@ impl SettingsStore {
         allowed: bool,
     ) -> Result<bool, SettingsStoreError> {
         let path = self.data_dir.join(MCP_PERMISSION_STORE_FILENAME);
-        let lock = acquire_settings_lock(&path);
+        let lock = acquire_store_lock(&path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let payload = McpCompilePermissionWrite {
             version: 1,

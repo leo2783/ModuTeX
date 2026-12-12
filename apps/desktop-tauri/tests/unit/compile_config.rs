@@ -27,26 +27,16 @@ use crate::{
     },
 };
 
-struct TempTree(PathBuf);
+use crate::test_support::TempTestDir;
+
+struct TempTree(TempTestDir);
 
 impl TempTree {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "modutex-compile-config-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(TempTestDir::new("compile-config"))
     }
-
     fn child(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-
-impl Drop for TempTree {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -226,12 +216,12 @@ fn configured_output_directory_is_excluded_from_compile_snapshots_and_outputs_co
             &[
                 CompileOutputFile {
                     path: RelativePath::parse("build/main.pdf").unwrap(),
-                    bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
+                    bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
                     kind: CompileOutputKind::Pdf,
                 },
                 CompileOutputFile {
                     path: RelativePath::parse("build/main.log").unwrap(),
-                    bytes: b"compile log\n".to_vec(),
+                    bytes: b"compile log\n",
                     kind: CompileOutputKind::Log,
                 },
             ],
@@ -282,12 +272,12 @@ fn failed_multi_output_commit_rolls_back_only_outputs_written_by_this_run() {
         &[
             CompileOutputFile {
                 path: RelativePath::parse("build/main.pdf").unwrap(),
-                bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
+                bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
                 kind: CompileOutputKind::Pdf,
             },
             CompileOutputFile {
                 path: RelativePath::parse("build/main.log").unwrap(),
-                bytes: b"run log\n".to_vec(),
+                bytes: b"run log\n",
                 kind: CompileOutputKind::Log,
             },
         ],
@@ -328,12 +318,12 @@ fn compile_output_commit_settles_and_preserves_external_bytes_on_first_target_co
         &[
             CompileOutputFile {
                 path: RelativePath::parse("build/main.pdf").unwrap(),
-                bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
+                bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
                 kind: CompileOutputKind::Pdf,
             },
             CompileOutputFile {
                 path: RelativePath::parse("build/main.log").unwrap(),
-                bytes: b"run log\n".to_vec(),
+                bytes: b"run log\n",
                 kind: CompileOutputKind::Log,
             },
         ],

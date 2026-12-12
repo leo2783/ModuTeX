@@ -37,7 +37,11 @@ test('native CDP configuration selects and releases a loopback port', async () =
 });
 
 test('native CDP configuration rejects invalid explicit ports', async () => {
-  for (const value of ['', '0', '-1', '1023', '65536', '1e4', '9222x']) {
+  const invalid = ['', '1e4', '9222x'];
+  for (let offset = 0; offset <= 1024; offset++) {
+    invalid.push(String(1023 - offset), String(65536 + offset));
+  }
+  for (const value of invalid) {
     await withPort(value, async () => {
       await assert.rejects(createNativeCdpConfig('owned-webview-profile'), /must be an integer/);
     });

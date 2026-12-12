@@ -1,713 +1,270 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { createServer, build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { createServer } from 'vite';
+import { createSvelteClientHarness, FRONTEND_ROOT, JSDOM, toPosixPath } from '../helpers/svelte-client-harness.ts';
 import { helpTopics, helpTopic, type HelpTopic } from '../../src/features/help/topics.ts';
 import { templateOptions, createDraft } from '../../src/features/files/templates.ts';
-import { releaseNotes } from '../../src/features/release-notes/content.ts';
 import type { Language } from '../../src/i18n/text.ts';
 
-type DOMWindow = Window & typeof globalThis & { close(): void };
+const helpPath = toPosixPath(new URL('../../src/pages/Help.svelte', import.meta.url));
+const releasePath = toPosixPath(new URL('../../src/pages/ReleaseNotes.svelte', import.meta.url));
 
-const require = createRequire(import.meta.url);
-const { JSDOM }: {
-	JSDOM: new (
-		html?: string,
-		options?: { url?: string; storageQuota?: number }
-	) => {
-		window: DOMWindow;
-	};
-} = require('jsdom');
-
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/');
-const helpPath = fileURLToPath(new URL('../../src/pages/Help.svelte', import.meta.url)).replaceAll('\\', '/');
-const releasePath = fileURLToPath(new URL('../../src/pages/ReleaseNotes.svelte', import.meta.url)).replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: DOMWindow } | null = null;
-
-type DomGlobalKey = Extract<keyof DOMWindow, keyof typeof globalThis>;
-
-const explicitDomKeys: readonly DomGlobalKey[] = [
-	'window',
-	'document',
-	'navigator',
-	'location',
-	'Node',
-	'Element',
-	'HTMLElement',
-	'Document',
-	'DocumentFragment',
-	'Text',
-	'Comment',
-	'CharacterData',
-	'Attr',
-	'HTMLInputElement',
-	'HTMLSelectElement',
-	'HTMLOptionElement',
-	'HTMLButtonElement',
-	'HTMLAnchorElement',
-	'HTMLDivElement',
-	'HTMLParagraphElement',
-	'HTMLHeadingElement',
-	'HTMLFormElement',
-	'HTMLTextAreaElement',
-	'HTMLSpanElement',
-	'HTMLPreElement',
-	'HTMLDetailsElement',
-	'HTMLUListElement',
-	'HTMLLIElement',
-	'HTMLCanvasElement',
-	'HTMLTemplateElement',
-	'HTMLStyleElement',
-	'HTMLLinkElement',
-	'Event',
-	'EventTarget',
-	'CustomEvent',
-	'KeyboardEvent',
-	'MouseEvent',
-	'StorageEvent',
-	'BeforeUnloadEvent',
-	'HashChangeEvent',
-	'UIEvent',
-	'MutationObserver',
-	'Storage'
-];
-
-const previousDescriptors = new Map<DomGlobalKey, PropertyDescriptor | undefined>();
-
-function restoreGlobals() {
-	for (const [key, desc] of previousDescriptors) {
-		try {
-			if (desc === undefined) {
-				Reflect.deleteProperty(globalThis, key);
-			} else {
-				Object.defineProperty(globalThis, key, desc);
-			}
-		} catch {
-			// Ignore non-configurable globals
+const harness = await createSvelteClientHarness<{ HelpHarness: unknown; ReleaseHarness: unknown }>({
+	prefix: 'svelte-page-nav-',
+	bundleName: 'page-client.mjs',
+	html: '<!DOCTYPE html><html lang="zh-Hant"><body><div id="app"></div></body></html>',
+	url: 'https://modutex.test/#/help/getting-started',
+	files: {
+		'HelpHarness.svelte': `<script lang="ts">
+	import Help from ${JSON.stringify(helpPath)};
+	import type { HelpTopic } from ${JSON.stringify(FRONTEND_ROOT + '/src/features/help/topics.ts')};
+	import type { Language } from ${JSON.stringify(FRONTEND_ROOT + '/src/i18n/text.ts')};
+	let { initialTopic = 'getting-started', initialLocale = 'zh-Hant', bindHarness }: {
+		initialTopic?: HelpTopic; initialLocale?: Language;
+		bindHarness?: (api: { setTopic: (v: HelpTopic) => void; setLocale: (v: Language) => void; getTopic: () => HelpTopic; getLocale: () => Language }) => void;
+	} = $props();
+	let topic = $state<HelpTopic>(initialTopic), locale = $state<Language>(initialLocale);
+	const api = { setTopic: (v: HelpTopic) => { topic = v; }, setLocale: (v: Language) => { locale = v; }, getTopic: () => topic, getLocale: () => locale };
+	bindHarness?.(api);
+	export const { setTopic, setLocale, getTopic, getLocale } = api;
+</script>
+<Help {topic} {locale} />`,
+		'ReleaseHarness.svelte': `<script lang="ts">
+	import ReleaseNotes from ${JSON.stringify(releasePath)};
+	import type { Language } from ${JSON.stringify(FRONTEND_ROOT + '/src/i18n/text.ts')};
+	let { initialLimitations = false, initialLocale = 'zh-Hant', bindHarness }: {
+		initialLimitations?: boolean; initialLocale?: Language;
+		bindHarness?: (api: { setLimitations: (v: boolean) => void; setLocale: (v: Language) => void; getLimitations: () => boolean; getLocale: () => Language }) => void;
+	} = $props();
+	let showLimitations = $state<boolean>(initialLimitations), locale = $state<Language>(initialLocale);
+	const api = { setLimitations: (v: boolean) => { showLimitations = v; }, setLocale: (v: Language) => { locale = v; }, getLimitations: () => showLimitations, getLocale: () => locale };
+	bindHarness?.(api);
+	export const { setLimitations, setLocale, getLimitations, getLocale } = api;
+</script>
+<ReleaseNotes {showLimitations} {locale} />`
+	},
+	entrySource: ({ filePath }) => `import { mount, unmount, flushSync, tick } from 'svelte';
+import HelpHarness from ${JSON.stringify(filePath('HelpHarness.svelte'))};
+import ReleaseHarness from ${JSON.stringify(filePath('ReleaseHarness.svelte'))};
+export { mount, unmount, flushSync, tick, HelpHarness, ReleaseHarness };\n`,
+	setupDom: (d) => {
+		if (!Reflect.has(d.window.HTMLElement.prototype, 'scrollIntoView')) {
+			Reflect.set(d.window.HTMLElement.prototype, 'scrollIntoView', function (this: HTMLElement) {});
 		}
-	}
-	previousDescriptors.clear();
-}
-
-test.after(() => {
-	if (dom) {
-		try {
-			dom.window.close();
-		} catch {
-			// Ignore close errors
-		}
-		dom = null;
-	}
-	restoreGlobals();
-	if (tempDir) {
-		try {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-		} catch {
-			// Ignore temp directory removal errors
-		}
-		tempDir = null;
 	}
 });
-
-// 1. Build client entry exporting public Svelte APIs and genuine Svelte runes Harnesses
-tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'svelte-page-nav-'));
-
-const helpHarnessPath = path.join(tempDir, 'HelpHarness.svelte').replaceAll('\\', '/');
-fs.writeFileSync(
-	helpHarnessPath,
-	`<script lang="ts">
-	import Help from '${helpPath}';
-	import type { HelpTopic } from '${frontendRoot}/src/features/help/topics.ts';
-	import type { Language } from '${frontendRoot}/src/i18n/text.ts';
-
-	let {
-		initialTopic = 'getting-started',
-		initialLocale = 'zh-Hant',
-		bindHarness
-	}: {
-		initialTopic?: HelpTopic;
-		initialLocale?: Language;
-		bindHarness?: (api: {
-			setTopic: (next: HelpTopic) => void;
-			setLocale: (next: Language) => void;
-			getTopic: () => HelpTopic;
-			getLocale: () => Language;
-		}) => void;
-	} = $props();
-
-	let topic = $state<HelpTopic>(initialTopic);
-	let locale = $state<Language>(initialLocale);
-
-	function setTopic(next: HelpTopic) {
-		topic = next;
-	}
-
-	function setLocale(next: Language) {
-		locale = next;
-	}
-
-	function getTopic(): HelpTopic {
-		return topic;
-	}
-
-	function getLocale(): Language {
-		return locale;
-	}
-
-	bindHarness?.({
-		setTopic,
-		setLocale,
-		getTopic,
-		getLocale
-	});
-
-	export { setTopic, setLocale, getTopic, getLocale };
-</script>
-
-<Help {topic} {locale} />
-`
-);
-
-const releaseHarnessPath = path.join(tempDir, 'ReleaseHarness.svelte').replaceAll('\\', '/');
-fs.writeFileSync(
-	releaseHarnessPath,
-	`<script lang="ts">
-	import ReleaseNotes from '${releasePath}';
-	import type { Language } from '${frontendRoot}/src/i18n/text.ts';
-
-	let {
-		initialLimitations = false,
-		initialLocale = 'zh-Hant',
-		bindHarness
-	}: {
-		initialLimitations?: boolean;
-		initialLocale?: Language;
-		bindHarness?: (api: {
-			setLimitations: (next: boolean) => void;
-			setLocale: (next: Language) => void;
-			getLimitations: () => boolean;
-			getLocale: () => Language;
-		}) => void;
-	} = $props();
-
-	let showLimitations = $state<boolean>(initialLimitations);
-	let locale = $state<Language>(initialLocale);
-
-	function setLimitations(next: boolean) {
-		showLimitations = next;
-	}
-
-	function setLocale(next: Language) {
-		locale = next;
-	}
-
-	function getLimitations(): boolean {
-		return showLimitations;
-	}
-
-	function getLocale(): Language {
-		return locale;
-	}
-
-	bindHarness?.({
-		setLimitations,
-		setLocale,
-		getLimitations,
-		getLocale
-	});
-
-	export { setLimitations, setLocale, getLimitations, getLocale };
-</script>
-
-<ReleaseNotes {showLimitations} {locale} />
-`
-);
-
-const entryFile = path.join(tempDir, 'entry.js');
-fs.writeFileSync(
-	entryFile,
-	`import { mount, unmount, flushSync, tick } from 'svelte';
-import Help from '${helpPath}';
-import ReleaseNotes from '${releasePath}';
-import HelpHarness from '${helpHarnessPath}';
-import ReleaseHarness from '${releaseHarnessPath}';
-
-export { mount, unmount, flushSync, tick, Help, ReleaseNotes, HelpHarness, ReleaseHarness };
-`
-);
-
-await build({
-	configFile: false,
-	root: frontendRoot,
-	plugins: [svelte()],
-	resolve: {
-		conditions: ['browser', 'default']
-	},
-	build: {
-		write: true,
-		outDir: tempDir,
-		emptyOutDir: false,
-		lib: {
-			entry: entryFile,
-			formats: ['es'],
-			fileName: () => 'page-client.mjs',
-			cssFileName: 'page-client.css'
-		},
-		sourcemap: false,
-		minify: false
-	},
-	logLevel: 'silent'
+const { dom } = harness;
+const { mount, unmount, flushSync, HelpHarness, ReleaseHarness } = harness.client;
+let ssrServer: Awaited<ReturnType<typeof createServer>> | null = null;
+async function getSsr() {
+	if (!ssrServer) ssrServer = await createServer({ root: FRONTEND_ROOT, server: { middlewareMode: true, hmr: false, ws: false }, logLevel: 'error' });
+	const { render } = await ssrServer.ssrLoadModule('svelte/server');
+	return { server: ssrServer, render };
+}
+function withDom(html: string, fn: (doc: Document) => void) {
+	const d = new JSDOM(html);
+	try { fn(d.window.document); } finally { d.window.close(); }
+}
+test.after(async () => {
+	if (ssrServer) await ssrServer.close();
+	harness.dispose();
 });
-
-// 2. Set real JSDOM globals
-dom = new JSDOM(
-	'<!DOCTYPE html><html lang="zh-Hant"><body><div id="app"></div></body></html>',
-	{ url: 'https://modutex.test/#/help/getting-started' }
-);
-
-for (const key of explicitDomKeys) {
-	previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-	if (key in dom.window) {
-		const val = Reflect.get(dom.window, key);
-		Object.defineProperty(globalThis, key, {
-			value: val,
-			writable: true,
-			configurable: true
-		});
-	}
-}
-
-// Track and provide explicit JSDOM method stand-ins without claiming native geometry
-if (!Reflect.has(dom.window.HTMLElement.prototype, 'scrollIntoView')) {
-	Reflect.set(dom.window.HTMLElement.prototype, 'scrollIntoView', function (this: HTMLElement) {});
-}
-if (!Reflect.has(dom.window, 'requestAnimationFrame')) {
-	Reflect.set(dom.window, 'requestAnimationFrame', (cb: (time: number) => void) =>
-		dom!.window.setTimeout(() => cb(Date.now()), 0)
-	);
-	Reflect.set(dom.window, 'cancelAnimationFrame', (id: number) =>
-		dom!.window.clearTimeout(id)
-	);
-}
-
-// 3. Dynamically import the compiled client module
-const bundleUrl = pathToFileURL(path.join(tempDir, 'page-client.mjs')).href;
-const { mount, unmount, flushSync, HelpHarness, ReleaseHarness } = (await import(bundleUrl)) as {
-	mount: <T, P extends Record<string, unknown>>(component: unknown, options: { target: HTMLElement; props?: P }) => T;
-	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
-	flushSync: (fn?: () => void) => void;
-	HelpHarness: unknown;
-	ReleaseHarness: unknown;
-};
-
-// -----------------------------------------------------------------------------
-// Real Client Component Mount & Focus Behavior Tests (Vite Browser Build)
-// -----------------------------------------------------------------------------
 
 test('compiled Svelte CLIENT Help page: focus targets on click navigation and no focus stealing on mount or locale update', async () => {
-	assert.ok(dom, 'DOM must be initialized');
 	const container = dom.window.document.getElementById('app')!;
 	container.innerHTML = '';
-
-	let harnessApi!: {
-		setTopic: (next: HelpTopic) => void;
-		setLocale: (next: Language) => void;
-		getTopic: () => HelpTopic;
-		getLocale: () => Language;
-	};
-
+	let api!: { setTopic: (v: HelpTopic) => void; setLocale: (v: Language) => void };
 	const instance = mount(HelpHarness, {
 		target: container,
-		props: {
-			initialTopic: 'getting-started',
-			initialLocale: 'zh-Hant',
-			bindHarness: (api: typeof harnessApi) => {
-				harnessApi = api;
-			}
-		}
+		props: { initialTopic: 'getting-started', initialLocale: 'zh-Hant', bindHarness: (a: typeof api) => { api = a; } }
 	});
 	flushSync();
-
+	const editorInput = dom.window.document.createElement('input');
+	dom.window.document.body.appendChild(editorInput);
 	try {
-		assert.ok(harnessApi, 'Harness API must be bound from compiled HelpHarness');
-		const heading = dom.window.document.querySelector('#help-heading') as HTMLHeadingElement;
-		assert.ok(heading, 'Heading #help-heading must exist');
+		const heading = dom.window.document.querySelector<HTMLHeadingElement>('#help-heading')!;
 		assert.equal(heading.textContent, '開始使用');
+		assert.notEqual(dom.window.document.activeElement, heading, 'Initial mount must not steal focus');
 
-		// 1. Initial mount must NOT steal focus to heading
-		assert.notEqual(dom.window.document.activeElement, heading, 'Initial mount must not steal focus to heading');
-
-		// 2. User focuses on an external input (representing editor or active control)
-		const editorInput = dom.window.document.createElement('input');
-		dom.window.document.body.appendChild(editorInput);
 		editorInput.focus();
-		assert.equal(dom.window.document.activeElement, editorInput, 'Active element must be the focused input');
-
-		// 3. Locale update preserves focus and does NOT steal focus to heading
-		harnessApi.setLocale('en');
-		flushSync();
+		assert.equal(dom.window.document.activeElement, editorInput);
+		api.setLocale('en'); flushSync();
 		assert.equal(heading.textContent, 'Getting started');
-		assert.equal(dom.window.document.activeElement, editorInput, 'Locale update must preserve active focus without stealing to heading');
+		assert.equal(dom.window.document.activeElement, editorInput, 'Locale update must preserve focus');
 
-		// 4. Intentional user click on category navigation activates callback and focuses target heading
-		const shortcutsLink = container.querySelector('nav a[href="#/help/shortcuts"]') as HTMLAnchorElement;
-		assert.ok(shortcutsLink, 'Shortcuts navigation link must exist');
-		shortcutsLink.click();
-		harnessApi.setTopic('shortcuts');
-		flushSync();
-		assert.equal(dom.window.document.activeElement, heading, 'Clicking category navigation must move activeElement to target heading');
+		container.querySelector<HTMLAnchorElement>('nav a[href="#/help/shortcuts"]')!.click();
+		api.setTopic('shortcuts'); flushSync();
+		assert.equal(dom.window.document.activeElement, heading);
 		assert.equal(heading.textContent, 'Shortcuts');
 
-		// 5. Intentional route-prop update (e.g. hashchange navigation) moves focus to heading
 		editorInput.focus();
-		assert.equal(dom.window.document.activeElement, editorInput);
-		harnessApi.setTopic('compilation');
-		flushSync();
-		assert.equal(dom.window.document.activeElement, heading, 'Intentional route-prop update moves activeElement to target heading');
+		api.setTopic('compilation'); flushSync();
+		assert.equal(dom.window.document.activeElement, heading);
 		assert.equal(heading.textContent, 'PDF compilation');
 
-		// 6. Switching locale back to zh-Hant preserves focus and updates heading text to Chinese
 		editorInput.focus();
+		api.setLocale('zh-Hant'); flushSync();
 		assert.equal(dom.window.document.activeElement, editorInput);
-		harnessApi.setLocale('zh-Hant');
-		flushSync();
-		assert.equal(dom.window.document.activeElement, editorInput, 'Locale switch back must preserve focus without stealing');
 		assert.equal(heading.textContent, 'PDF 編譯');
-
-		editorInput.remove();
 	} finally {
+		editorInput.remove();
 		await unmount(instance);
 	}
 });
 
 test('compiled Svelte CLIENT ReleaseNotes page: focuses actual version section heading on selection and preserves focus on locale update', async () => {
-	assert.ok(dom, 'DOM must be initialized');
 	const container = dom.window.document.getElementById('app')!;
 	container.innerHTML = '';
-
-	let harnessApi!: {
-		setLimitations: (next: boolean) => void;
-		setLocale: (next: Language) => void;
-		getLimitations: () => boolean;
-		getLocale: () => Language;
-	};
-
+	let api!: { setLimitations: (v: boolean) => void; setLocale: (v: Language) => void };
 	const instance = mount(ReleaseHarness, {
 		target: container,
-		props: {
-			initialLimitations: false,
-			initialLocale: 'zh-Hant',
-			bindHarness: (api: typeof harnessApi) => {
-				harnessApi = api;
-			}
-		}
+		props: { initialLimitations: false, initialLocale: 'zh-Hant', bindHarness: (a: typeof api) => { api = a; } }
 	});
 	flushSync();
-
+	const externalButton = dom.window.document.createElement('button');
+	dom.window.document.body.appendChild(externalButton);
 	try {
-		assert.ok(harnessApi, 'Harness API must be bound from compiled ReleaseHarness');
-		const mainHeading = dom.window.document.querySelector('#release-heading') as HTMLHeadingElement;
-		const versionHeading = dom.window.document.querySelector('#version-heading') as HTMLHeadingElement;
-		assert.ok(mainHeading, 'Main heading #release-heading must exist');
-		assert.ok(versionHeading, 'Version section heading #version-heading must exist');
+		const mainHeading = dom.window.document.querySelector<HTMLHeadingElement>('#release-heading')!;
+		const versionHeading = dom.window.document.querySelector<HTMLHeadingElement>('#version-heading')!;
+		assert.notEqual(dom.window.document.activeElement, mainHeading);
+		assert.notEqual(dom.window.document.activeElement, versionHeading);
 
-		// 1. Initial mount must NOT steal focus
-		assert.notEqual(dom.window.document.activeElement, mainHeading, 'Initial mount must not steal focus to release heading');
-		assert.notEqual(dom.window.document.activeElement, versionHeading, 'Initial mount must not steal focus to version heading');
-
-		// 2. Focus external element
-		const externalButton = dom.window.document.createElement('button');
-		dom.window.document.body.appendChild(externalButton);
 		externalButton.focus();
+		api.setLocale('en'); flushSync();
+		assert.equal(mainHeading.textContent, 'Release notes');
 		assert.equal(dom.window.document.activeElement, externalButton);
 
-		// 3. Locale update preserves focus without stealing
-		harnessApi.setLocale('en');
-		flushSync();
-		assert.equal(mainHeading.textContent, 'Release notes');
-		assert.equal(dom.window.document.activeElement, externalButton, 'Locale update must preserve active focus without stealing');
-
-		// 4. Intentional version link click focuses actual version section heading
-		const versionLinks = Array.from(container.querySelectorAll('aside .version-nav-link')) as HTMLAnchorElement[];
-		assert.ok(versionLinks.length >= 2, 'Should have versions in aside index');
-		const expectedLatestVersion = versionLinks[0]?.textContent?.trim();
-		assert.ok(expectedLatestVersion);
-		versionLinks[0]?.click();
-		flushSync();
-		assert.equal(dom.window.document.activeElement, versionHeading, 'Selecting version must focus actual version section heading #version-heading');
+		const versionLinks = Array.from(container.querySelectorAll<HTMLAnchorElement>('aside .version-nav-link'));
+		assert.ok(versionLinks.length >= 2);
+		const expectedLatestVersion = versionLinks[0]!.textContent!.trim();
+		versionLinks[0]!.click(); flushSync();
+		assert.equal(dom.window.document.activeElement, versionHeading);
 		assert.equal(versionHeading.textContent?.trim(), expectedLatestVersion);
 
-		// 5. Selecting known limitations focuses main heading (via link click and route prop update)
-		const limitationsLink = container.querySelector('aside a[href="#/release-notes/limitations"]') as HTMLAnchorElement;
-		assert.ok(limitationsLink, 'Known limitations link must exist');
 		externalButton.focus();
-		assert.equal(dom.window.document.activeElement, externalButton);
-		limitationsLink.click();
+		container.querySelector<HTMLAnchorElement>('aside a[href="#/release-notes/limitations"]')!.click();
 		flushSync();
-		assert.equal(dom.window.document.activeElement, mainHeading, 'Selecting limitations link must focus #release-heading');
+		assert.equal(dom.window.document.activeElement, mainHeading);
 
-		// Intentional route-prop update to limitations focuses main heading
 		externalButton.focus();
-		assert.equal(dom.window.document.activeElement, externalButton);
-		harnessApi.setLimitations(true);
-		flushSync();
-		assert.equal(dom.window.document.activeElement, mainHeading, 'Route update to limitations must focus #release-heading');
+		api.setLimitations(true); flushSync();
+		assert.equal(dom.window.document.activeElement, mainHeading);
 		assert.equal(mainHeading.textContent, 'Known limitations');
 
-		// 6. Intentional route-prop update back to version notes focuses actual version section heading
 		externalButton.focus();
-		assert.equal(dom.window.document.activeElement, externalButton);
-		harnessApi.setLimitations(false);
-		flushSync();
-		const updatedVersionHeading = dom.window.document.querySelector('#version-heading') as HTMLHeadingElement;
-		assert.ok(updatedVersionHeading, 'Version heading must be present in notes view');
-		assert.equal(dom.window.document.activeElement, updatedVersionHeading, 'Route update back to version notes must focus version section heading');
+		api.setLimitations(false); flushSync();
+		const updatedVersionHeading = dom.window.document.querySelector<HTMLHeadingElement>('#version-heading')!;
+		assert.equal(dom.window.document.activeElement, updatedVersionHeading);
 		assert.equal(updatedVersionHeading.textContent?.trim(), expectedLatestVersion);
-
-		externalButton.remove();
 	} finally {
+		externalButton.remove();
 		await unmount(instance);
 	}
 });
 
-// -----------------------------------------------------------------------------
-// SSR Static Structure and Attributes Coverage (Not native viewport/keyboard proof)
-// -----------------------------------------------------------------------------
-
 test('compiled Svelte Home page SSR renders rendered structure, actions, and constrained documents (SSR attributes coverage)', { timeout: 20000 }, async () => {
-	const server = await createServer({
-		root: frontendRoot,
-		server: { middlewareMode: true, hmr: false, ws: false },
-		logLevel: 'error'
+	const { server, render } = await getSsr();
+	const homeModule = await server.ssrLoadModule('/src/pages/Home.svelte');
+
+	withDom(render(homeModule.default, {
+		props: {
+			desktop: true, busy: false, locale: 'zh-Hant', currentName: 'Thesis/main.tex', dirty: true,
+			recent: [
+				{ id: 'rec-1', label: 'Thesis', entryPath: 'chapters/intro-and-background.tex' },
+				{ id: 'rec-2', label: 'Paper', entryPath: 'sections/methodology-extended.tex' }
+			],
+			onOpen: () => {}, onCreate: () => {}, onRecent: () => {}, onRemoveRecent: () => {}
+		}
+	}).body, (doc) => {
+		assert.equal(doc.querySelector('main.home')?.getAttribute('aria-labelledby'), 'home-title');
+		assert.equal(doc.querySelector('#home-title')?.textContent, '文件');
+		const actionButtons = [...doc.querySelectorAll('.open-actions button')];
+		assert.equal(actionButtons.length, 3);
+		for (const label of ['開啟資料夾', '開啟文件', '新文件']) assert.ok(actionButtons.some((b) => b.textContent?.includes(label)));
+
+		const currentLink = doc.querySelector('.current-document a')!;
+		assert.equal(currentLink.getAttribute('href'), '#/workbench');
+		assert.match(currentLink.textContent || '', /Thesis\/main\.tex/);
+		assert.match(currentLink.textContent || '', /未儲存/);
+
+		const recentRows = [...doc.querySelectorAll('.recent-row')];
+		assert.equal(recentRows.length, 2);
+		assert.ok(recentRows[0]?.querySelector('.recent-open')?.getAttribute('aria-label')?.includes('Thesis / chapters/intro-and-background.tex'));
+		assert.ok(recentRows[0]?.querySelector('.recent-remove')?.getAttribute('aria-label')?.includes('Thesis'));
+		assert.equal(recentRows[0]?.querySelector('.recent-open .recent-path')?.textContent, 'Thesis / chapters/intro-and-background.tex');
+
+		const templateButtons = [...doc.querySelectorAll('.templates .template-button')];
+		assert.equal(templateButtons.length, 3);
+		for (const [i, label] of ['空白文件', '文章', '報告'].entries()) assert.ok(templateButtons[i]?.textContent?.includes(label));
+
+		const helpLinks = [...doc.querySelectorAll('.help-links a')];
+		assert.deepEqual(helpLinks.map((a) => a.getAttribute('href')), ['#/help/getting-started', '#/help/licenses']);
+		assert.equal(doc.querySelector('.browser-note'), null);
 	});
-	try {
-		const homeModule = await server.ssrLoadModule('/src/pages/Home.svelte');
-		const { render } = await server.ssrLoadModule('svelte/server');
 
-		// 1. Desktop mode with recent documents, active current document, and templates
-		const desktopHtml = render(homeModule.default, {
-			props: {
-				desktop: true,
-				busy: false,
-				locale: 'zh-Hant',
-				currentName: 'Thesis/main.tex',
-				dirty: true,
-				recent: [
-					{ id: 'rec-1', label: 'Thesis', entryPath: 'chapters/intro-and-background.tex' },
-					{ id: 'rec-2', label: 'Paper', entryPath: 'sections/methodology-extended.tex' }
-				],
-				onOpen: () => {},
-				onCreate: () => {},
-				onRecent: () => {},
-				onRemoveRecent: () => {}
-			}
-		}).body;
-		const domDesktop = new JSDOM(desktopHtml);
-		try {
-			const doc = domDesktop.window.document;
-			assert.equal(doc.querySelector('main.home')?.getAttribute('aria-labelledby'), 'home-title');
-			assert.equal(doc.querySelector('#home-title')?.textContent, '文件');
-
-			const actionButtons = [...doc.querySelectorAll('.open-actions button')];
-			assert.equal(actionButtons.length, 3);
-			assert.ok(actionButtons.some((b) => b.textContent?.includes('開啟資料夾')));
-			assert.ok(actionButtons.some((b) => b.textContent?.includes('開啟文件')));
-			assert.ok(actionButtons.some((b) => b.textContent?.includes('新文件')));
-
-			const currentLink = doc.querySelector('.current-document a');
-			assert.ok(currentLink);
-			assert.equal(currentLink.getAttribute('href'), '#/workbench');
-			assert.match(currentLink.textContent || '', /Thesis\/main\.tex/);
-			assert.match(currentLink.textContent || '', /未儲存/);
-
-			const recentRows = [...doc.querySelectorAll('.recent-row')];
-			assert.equal(recentRows.length, 2);
-			const firstOpen = recentRows[0]?.querySelector('.recent-open');
-			const firstRemove = recentRows[0]?.querySelector('.recent-remove');
-			assert.ok(firstOpen?.getAttribute('aria-label')?.includes('Thesis / chapters/intro-and-background.tex'));
-			assert.ok(firstRemove?.getAttribute('aria-label')?.includes('Thesis'));
-			assert.equal(firstOpen?.querySelector('.recent-path')?.textContent, 'Thesis / chapters/intro-and-background.tex');
-
-			const templateButtons = [...doc.querySelectorAll('.templates .template-button')];
-			assert.equal(templateButtons.length, 3);
-			assert.ok(templateButtons[0]?.textContent?.includes('空白文件'));
-			assert.ok(templateButtons[1]?.textContent?.includes('文章'));
-			assert.ok(templateButtons[2]?.textContent?.includes('報告'));
-
-			const helpLinks = [...doc.querySelectorAll('.help-links a')];
-			assert.equal(helpLinks.length, 2);
-			assert.equal(helpLinks[0]?.getAttribute('href'), '#/help/getting-started');
-			assert.equal(helpLinks[1]?.getAttribute('href'), '#/help/licenses');
-
-			assert.equal(doc.querySelector('.browser-note'), null);
-		} finally {
-			domDesktop.window.close();
-		}
-
-		// 2. Browser mode (desktop: false) with busy state and clean state
-		const browserHtml = render(homeModule.default, {
-			props: {
-				desktop: false,
-				busy: true,
-				locale: 'en',
-				currentName: 'saved-article.tex',
-				dirty: false,
-				onOpen: () => {},
-				onCreate: () => {}
-			}
-		}).body;
-		const domBrowser = new JSDOM(browserHtml);
-		try {
-			const doc = domBrowser.window.document;
-			assert.equal(doc.querySelector('#home-title')?.textContent, 'Documents');
-
-			const actionButtons = [...doc.querySelectorAll('.open-actions button')];
-			assert.equal(actionButtons.length, 2);
-			assert.ok(!actionButtons.some((b) => b.textContent?.includes('folder')));
-
-			for (const button of actionButtons) {
-				assert.ok(button.hasAttribute('disabled'));
-			}
-
-			const currentLink = doc.querySelector('.current-document a');
-			assert.match(currentLink?.textContent || '', /Back to workbench/);
-
-			const browserNote = doc.querySelector('.browser-note');
-			assert.ok(browserNote);
-			assert.match(browserNote.textContent || '', /browser/i);
-		} finally {
-			domBrowser.window.close();
-		}
-	} finally {
-		await server.close();
-	}
+	withDom(render(homeModule.default, {
+		props: { desktop: false, busy: true, locale: 'en', currentName: 'saved-article.tex', dirty: false, onOpen: () => {}, onCreate: () => {} }
+	}).body, (doc) => {
+		assert.equal(doc.querySelector('#home-title')?.textContent, 'Documents');
+		const actionButtons = [...doc.querySelectorAll('.open-actions button')];
+		assert.equal(actionButtons.length, 2);
+		assert.ok(!actionButtons.some((b) => b.textContent?.includes('folder')));
+		for (const button of actionButtons) assert.ok(button.hasAttribute('disabled'));
+		assert.match(doc.querySelector('.current-document a')?.textContent || '', /Back to workbench/);
+		assert.match(doc.querySelector('.browser-note')?.textContent || '', /browser/i);
+	});
 });
 
 test('compiled Svelte Help page SSR renders category navigation active semantics (SSR attributes coverage)', { timeout: 20000 }, async () => {
-	const server = await createServer({
-		root: frontendRoot,
-		server: { middlewareMode: true, hmr: false, ws: false },
-		logLevel: 'error'
-	});
-	try {
-		const helpModule = await server.ssrLoadModule('/src/pages/Help.svelte');
-		const { render } = await server.ssrLoadModule('svelte/server');
-
-		for (const topic of helpTopics) {
-			const html = render(helpModule.default, { props: { topic: topic.id, locale: 'zh-Hant' } }).body;
-			const domInstance = new JSDOM(html);
-			try {
-				const doc = domInstance.window.document;
-				const activeLink = doc.querySelector('nav [aria-current="page"]');
-				assert.ok(activeLink, `Topic ${topic.id} should have an active aria-current="page" navigation item`);
-				assert.equal(activeLink.getAttribute('href'), `#/help/${topic.id}`);
-
-				const heading = doc.querySelector('#help-heading');
-				assert.ok(heading, 'Heading #help-heading must exist as focus target');
-				assert.equal(heading.getAttribute('tabindex'), '-1', 'Heading must have tabindex="-1"');
-				assert.ok(heading.textContent?.trim().length, 'Heading must have title text');
-
-				const backLink = doc.querySelector('header a[href="#/workbench"]');
-				assert.ok(backLink);
-				assert.equal(doc.querySelector('nav a[href="#/help/installation"]'), null);
-			} finally {
-				domInstance.window.close();
-			}
-		}
-
-		const enHtml = render(helpModule.default, { props: { topic: 'shortcuts', locale: 'en' } }).body;
-		const domEn = new JSDOM(enHtml);
-		try {
-			const doc = domEn.window.document;
-			assert.equal(doc.querySelector('#help-heading')?.textContent, 'Shortcuts');
-			assert.equal(doc.querySelector('header a[href="#/workbench"]')?.textContent, 'Back to workbench');
-		} finally {
-			domEn.window.close();
-		}
-
-	} finally {
-		await server.close();
+	const { server, render } = await getSsr();
+	const helpModule = await server.ssrLoadModule('/src/pages/Help.svelte');
+	for (const topic of helpTopics) {
+		withDom(render(helpModule.default, { props: { topic: topic.id, locale: 'zh-Hant' } }).body, (doc) => {
+			assert.equal(doc.querySelector('nav [aria-current="page"]')?.getAttribute('href'), `#/help/${topic.id}`);
+			const heading = doc.querySelector('#help-heading')!;
+			assert.equal(heading.getAttribute('tabindex'), '-1');
+			assert.ok(heading.textContent?.trim().length);
+			assert.ok(doc.querySelector('header a[href="#/workbench"]'));
+			assert.equal(doc.querySelector('nav a[href="#/help/installation"]'), null);
+		});
 	}
+	withDom(render(helpModule.default, { props: { topic: 'shortcuts', locale: 'en' } }).body, (doc) => {
+		assert.equal(doc.querySelector('#help-heading')?.textContent, 'Shortcuts');
+		assert.equal(doc.querySelector('header a[href="#/workbench"]')?.textContent, 'Back to workbench');
+	});
 });
 
 test('compiled Svelte ReleaseNotes page SSR renders version index active semantics (SSR attributes coverage)', { timeout: 20000 }, async () => {
-	const server = await createServer({
-		root: frontendRoot,
-		server: { middlewareMode: true, hmr: false, ws: false },
-		logLevel: 'error'
+	const { server, render } = await getSsr();
+	const releaseModule = await server.ssrLoadModule('/src/pages/ReleaseNotes.svelte');
+
+	withDom(render(releaseModule.default, { props: { showLimitations: false, locale: 'zh-Hant' } }).body, (doc) => {
+		const heading = doc.querySelector('#release-heading')!;
+		assert.equal(heading.getAttribute('tabindex'), '-1');
+		assert.equal(heading.textContent, '版本紀錄');
+		const firstVersion = doc.querySelector('aside .version-nav-link')?.textContent?.trim();
+		assert.ok(firstVersion);
+		assert.equal(doc.querySelector('aside [aria-current="page"]')?.textContent?.trim(), firstVersion);
+		assert.equal(doc.querySelector('aside a[href="#/release-notes/limitations"]')?.getAttribute('aria-current'), null);
+		assert.ok(doc.querySelector('header a[href="#/workbench"]'));
 	});
-	try {
-		const releaseModule = await server.ssrLoadModule('/src/pages/ReleaseNotes.svelte');
-		const { render } = await server.ssrLoadModule('svelte/server');
 
-		const notesHtml = render(releaseModule.default, { props: { showLimitations: false, locale: 'zh-Hant' } }).body;
-		const domNotes = new JSDOM(notesHtml);
-		try {
-			const doc = domNotes.window.document;
-			const heading = doc.querySelector('#release-heading');
-			assert.ok(heading);
-			assert.equal(heading.getAttribute('tabindex'), '-1');
-			assert.equal(heading.textContent, '版本紀錄');
+	withDom(render(releaseModule.default, { props: { showLimitations: true, locale: 'zh-Hant' } }).body, (doc) => {
+		const heading = doc.querySelector('#release-heading')!;
+		assert.equal(heading.getAttribute('tabindex'), '-1');
+		assert.equal(heading.textContent, '已知限制');
+		assert.equal(doc.querySelector('aside [aria-current="page"]')?.getAttribute('href'), '#/release-notes/limitations');
+	});
 
-			const activeItem = doc.querySelector('aside [aria-current="page"]');
-			const firstVersionLink = doc.querySelector('aside .version-nav-link');
-			assert.ok(activeItem);
-			assert.ok(firstVersionLink);
-			assert.ok(firstVersionLink.textContent?.trim());
-			assert.equal(activeItem.textContent?.trim(), firstVersionLink.textContent?.trim());
-
-			const limitationsLink = doc.querySelector('aside a[href="#/release-notes/limitations"]');
-			assert.ok(limitationsLink);
-			assert.equal(limitationsLink.getAttribute('aria-current'), null);
-
-			assert.ok(doc.querySelector('header a[href="#/workbench"]'));
-		} finally {
-			domNotes.window.close();
-		}
-
-		const limitsHtml = render(releaseModule.default, { props: { showLimitations: true, locale: 'zh-Hant' } }).body;
-		const domLimits = new JSDOM(limitsHtml);
-		try {
-			const doc = domLimits.window.document;
-			const heading = doc.querySelector('#release-heading');
-			assert.ok(heading);
-			assert.equal(heading.getAttribute('tabindex'), '-1');
-			assert.equal(heading.textContent, '已知限制');
-
-			const activeItem = doc.querySelector('aside [aria-current="page"]');
-			assert.ok(activeItem);
-			assert.equal(activeItem.getAttribute('href'), '#/release-notes/limitations');
-		} finally {
-			domLimits.window.close();
-		}
-
-		const enLimitsHtml = render(releaseModule.default, { props: { showLimitations: true, locale: 'en' } }).body;
-		const domEnLimits = new JSDOM(enLimitsHtml);
-		try {
-			const heading = domEnLimits.window.document.querySelector('#release-heading');
-			assert.equal(heading?.textContent, 'Known limitations');
-		} finally {
-			domEnLimits.window.close();
-		}
-	} finally {
-		await server.close();
-	}
+	withDom(render(releaseModule.default, { props: { showLimitations: true, locale: 'en' } }).body, (doc) => {
+		assert.equal(doc.querySelector('#release-heading')?.textContent, 'Known limitations');
+	});
 });
 
 test('public service functions and real document operations satisfy navigation contract', () => {
-	for (const topic of helpTopics) {
-		assert.equal(helpTopic(`#/help/${topic.id}`), topic.id);
-	}
+	for (const topic of helpTopics) assert.equal(helpTopic(`#/help/${topic.id}`), topic.id);
 	assert.equal(helpTopic('#/help/invalid-topic'), 'getting-started');
 	assert.equal(helpTopic('#/'), 'getting-started');
-
 	assert.equal(templateOptions.length, 3);
 	for (const option of templateOptions) {
 		const draft = createDraft(option.id);

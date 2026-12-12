@@ -12,6 +12,7 @@
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+mod cache;
 mod diagnostics;
 mod profiles;
 mod staging;
@@ -35,6 +36,10 @@ use std::{
 use uuid::Uuid;
 
 use self::{
+    cache::{
+        compute_compile_cache_key, CachedCompileArtifact, CompileArtifactCache,
+        CompileStageTimings,
+    },
     diagnostics::{
         append_log_line, cancelled_result, failure_result, filesystem_failure_text,
         parse_diagnostics, process_error_text, replace_case_insensitive, strip_terminal_controls,
@@ -254,6 +259,10 @@ trait ProcessExecutor: Send + Sync + 'static {
         invocation: &ProcessInvocation,
         cancellation: &CancellationToken,
     ) -> Result<ProcessOutput, ProcessError>;
+
+    fn supports_artifact_cache(&self) -> bool {
+        false
+    }
 }
 
 struct NativeProcessExecutor;
@@ -276,6 +285,10 @@ impl ProcessExecutor for NativeProcessExecutor {
             MAX_LOG_BYTES_PER_STREAM,
         );
         crate::platform::process_tree::run(&spec, cancellation)
+    }
+
+    fn supports_artifact_cache(&self) -> bool {
+        true
     }
 }
 
@@ -384,6 +397,8 @@ struct CompileServiceInner {
     executor: Arc<CompileExecutor>,
     process_executor: Arc<dyn ProcessExecutor>,
     state: Mutex<ServiceState>,
+    artifact_cache: Mutex<CompileArtifactCache>,
+    last_timings: Mutex<Option<CompileStageTimings>>,
     changed: Condvar,
     external_handles: AtomicUsize,
     nonce: String,
@@ -439,6 +454,8 @@ impl CompileService {
                     next_run: Some(1),
                     shutdown: false,
                 }),
+                artifact_cache: Mutex::new(CompileArtifactCache::default()),
+                last_timings: Mutex::new(None),
                 changed: Condvar::new(),
                 external_handles: AtomicUsize::new(1),
                 nonce: Uuid::new_v4().simple().to_string(),
@@ -964,6 +981,8 @@ impl CompileServiceInner {
     }
 
     fn execute(&self, control: &Arc<RunControl>) -> bool {
+        let total_started = Instant::now();
+        let mut timings = CompileStageTimings::default();
         self.wait_for_admission(control);
         control.phase.store(PHASE_RUNNING, Ordering::Release);
         if let Some(result) = lock_recover(&control.preparation_result).take() {
@@ -973,6 +992,7 @@ impl CompileServiceInner {
             return self.finish_result(control, cancelled_result(control.identity.clone(), ""));
         }
 
+        let snapshot_started = Instant::now();
         let disk_snapshot = {
             let ticket_guard = lock_recover(&control.ticket);
             let Some(ticket) = ticket_guard.as_ref() else {
@@ -1020,6 +1040,9 @@ impl CompileServiceInner {
                 ),
             );
         }
+        timings.snapshot_us = snapshot_started.elapsed().as_micros() as u64;
+
+        let overlay_started = Instant::now();
         let snapshot = match apply_overlay(&disk_snapshot, &control.request, &control.overlay) {
             Ok(snapshot) => snapshot,
             Err(_) => {
@@ -1037,91 +1060,125 @@ impl CompileServiceInner {
             return self.finish_result(control, cancelled_result(control.identity.clone(), ""));
         }
 
-        let directory = match OwnedCompileDirectory::create(
-            &self.config.temporary_root,
-            &control.identity.run_id,
-        ) {
-            Ok(directory) => directory,
-            Err(_) => {
-                return self.finish_result(
-                    control,
-                    failure_result(
-                        control.identity.clone(),
-                        "Private compile staging directory could not be created.",
-                        Vec::new(),
-                    ),
-                )
-            }
+        let cache_key = if self.process_executor.supports_artifact_cache() {
+            compute_compile_cache_key(control, &snapshot)
+        } else {
+            None
         };
-        let layout = directory.layout();
-        *lock_recover(&control.run_directory) = Some(directory);
-        if stage_snapshot(&layout.input, &snapshot).is_err() {
-            return self.finish_result(
-                control,
-                failure_result(
-                    control.identity.clone(),
-                    "Bounded workspace input snapshot could not be staged.",
-                    Vec::new(),
-                ),
-            );
-        }
-        if control.cancellation_token.is_cancelled() {
-            return self.finish_result(control, cancelled_result(control.identity.clone(), ""));
-        }
-        let invocation = match self.make_invocation(control, &layout) {
-            Ok(invocation) => invocation,
-            Err(_) => {
-                return self.finish_result(
-                    control,
-                    failure_result(
-                        control.identity.clone(),
-                        "Trusted compile profile preparation failed.",
-                        Vec::new(),
-                    ),
-                )
-            }
-        };
+        let cached = cache_key.and_then(|key| lock_recover(&self.artifact_cache).get(&key));
+        timings.overlay_and_hash_us = overlay_started.elapsed().as_micros() as u64;
 
-        if let Some(directory) = lock_recover(&control.run_directory).as_mut() {
-            directory.allow_cleanup = false;
-        }
-        control
-            .engine_state
-            .store(ENGINE_MAY_BE_RUNNING, Ordering::Release);
-        let runner_result = catch_unwind(AssertUnwindSafe(|| {
-            self.process_executor
-                .run(&invocation, &control.cancellation_token)
-        }));
-        let process = match runner_result {
-            Ok(Ok(output)) => {
-                if output.pid == 0 || output.active_processes_after_exit != 0 {
+        let process = if let Some(cached_artifact) = cached {
+            timings.cache_hit = true;
+            *lock_recover(&control.synctex_result) = cached_artifact.synctex;
+            CompileResult::Success {
+                identity: control.identity.clone(),
+                pdf: cached_artifact.pdf,
+                log: cached_artifact.log,
+                diagnostics: cached_artifact.diagnostics,
+            }
+        } else {
+            let stage_started = Instant::now();
+            let directory = match OwnedCompileDirectory::create(
+                &self.config.temporary_root,
+                &control.identity.run_id,
+            ) {
+                Ok(directory) => directory,
+                Err(_) => {
+                    return self.finish_result(
+                        control,
+                        failure_result(
+                            control.identity.clone(),
+                            "Private compile staging directory could not be created.",
+                            Vec::new(),
+                        ),
+                    )
+                }
+            };
+            let layout = directory.layout();
+            *lock_recover(&control.run_directory) = Some(directory);
+            if stage_snapshot(&layout.input, &snapshot).is_err() {
+                return self.finish_result(
+                    control,
+                    failure_result(
+                        control.identity.clone(),
+                        "Bounded workspace input snapshot could not be staged.",
+                        Vec::new(),
+                    ),
+                );
+            }
+            if control.cancellation_token.is_cancelled() {
+                return self.finish_result(control, cancelled_result(control.identity.clone(), ""));
+            }
+            let invocation = match self.make_invocation(control, &layout) {
+                Ok(invocation) => invocation,
+                Err(_) => {
+                    return self.finish_result(
+                        control,
+                        failure_result(
+                            control.identity.clone(),
+                            "Trusted compile profile preparation failed.",
+                            Vec::new(),
+                        ),
+                    )
+                }
+            };
+            timings.stage_us = stage_started.elapsed().as_micros() as u64;
+
+            if let Some(directory) = lock_recover(&control.run_directory).as_mut() {
+                directory.allow_cleanup = false;
+            }
+            control
+                .engine_state
+                .store(ENGINE_MAY_BE_RUNNING, Ordering::Release);
+            let engine_started = Instant::now();
+            let runner_result = catch_unwind(AssertUnwindSafe(|| {
+                self.process_executor
+                    .run(&invocation, &control.cancellation_token)
+            }));
+            timings.engine_us = engine_started.elapsed().as_micros() as u64;
+
+            let artifacts_started = Instant::now();
+            let outcome = match runner_result {
+                Ok(Ok(output)) => {
+                    if output.pid == 0 || output.active_processes_after_exit != 0 {
+                        control.phase.store(PHASE_UNPROVEN, Ordering::Release);
+                        return false;
+                    }
+                    control
+                        .engine_state
+                        .store(ENGINE_DRAINED, Ordering::Release);
+                    self.allow_directory_cleanup(control);
+                    self.result_from_output(
+                        control,
+                        &snapshot,
+                        &layout,
+                        &invocation.engine_log,
+                        output,
+                    )
+                }
+                Ok(Err(error)) => {
+                    *lock_recover(&control.pending_process_error) = Some(error);
+                    let Some(error) = self.drain_process_error(control) else {
+                        control.phase.store(PHASE_UNPROVEN, Ordering::Release);
+                        return false;
+                    };
+                    control
+                        .engine_state
+                        .store(ENGINE_DRAINED, Ordering::Release);
+                    self.allow_directory_cleanup(control);
+                    self.result_from_process_error(control, &snapshot, &invocation.engine_log, error)
+                }
+                Err(_) => {
                     control.phase.store(PHASE_UNPROVEN, Ordering::Release);
                     return false;
                 }
-                control
-                    .engine_state
-                    .store(ENGINE_DRAINED, Ordering::Release);
-                self.allow_directory_cleanup(control);
-                self.result_from_output(control, &snapshot, &layout, &invocation.engine_log, output)
-            }
-            Ok(Err(error)) => {
-                *lock_recover(&control.pending_process_error) = Some(error);
-                let Some(error) = self.drain_process_error(control) else {
-                    control.phase.store(PHASE_UNPROVEN, Ordering::Release);
-                    return false;
-                };
-                control
-                    .engine_state
-                    .store(ENGINE_DRAINED, Ordering::Release);
-                self.allow_directory_cleanup(control);
-                self.result_from_process_error(control, &snapshot, &invocation.engine_log, error)
-            }
-            Err(_) => {
-                control.phase.store(PHASE_UNPROVEN, Ordering::Release);
-                return false;
-            }
+            };
+            timings.artifacts_us = artifacts_started.elapsed().as_micros() as u64;
+            outcome
         };
 
+        let validate_started = Instant::now();
         let mut result = process;
         if !control.cancellation_token.is_cancelled() {
             let excluded = control.workspace_config.snapshot_exclusions();
@@ -1144,6 +1201,30 @@ impl CompileServiceInner {
                         _ => Vec::new(),
                     },
                 );
+            } else if !timings.cache_hit {
+                if let (
+                    Some(key),
+                    CompileResult::Success {
+                        pdf,
+                        log,
+                        diagnostics,
+                        ..
+                    },
+                ) = (cache_key, &result)
+                {
+                    let synctex = lock_recover(&control.synctex_result).clone();
+                    lock_recover(&self.artifact_cache).insert(
+                        key,
+                        control.owner.clone(),
+                        control.identity.workspace_id.clone(),
+                        CachedCompileArtifact {
+                            pdf: pdf.clone(),
+                            log: log.clone(),
+                            diagnostics: diagnostics.clone(),
+                            synctex,
+                        },
+                    );
+                }
             }
         }
 
@@ -1198,6 +1279,11 @@ impl CompileServiceInner {
                 }
             }
         }
+
+        timings.validate_and_commit_us = validate_started.elapsed().as_micros() as u64;
+        timings.total_us = total_started.elapsed().as_micros() as u64;
+        *lock_recover(&self.last_timings) = Some(timings);
+
         self.finish_result(control, result)
     }
 
@@ -1353,7 +1439,7 @@ impl CompileServiceInner {
     fn result_from_output(
         &self,
         control: &RunControl,
-        snapshot: &CompileSourceSnapshot,
+        snapshot: &CompileSourceSnapshot<'_>,
         layout: &CompileLayout,
         engine_log_path: &Path,
         output: ProcessOutput,
@@ -1421,7 +1507,7 @@ impl CompileServiceInner {
         log: &str,
         diagnostics: Vec<Diagnostic>,
         output_directory: &Path,
-        _snapshot: &CompileSourceSnapshot,
+        _snapshot: &CompileSourceSnapshot<'_>,
     ) -> CompileResult {
         let output_path = match &control.profile {
             ResolvedProfile::Managed { .. } => match entry_stem(&control.request.entry_path) {
@@ -1467,7 +1553,7 @@ impl CompileServiceInner {
     fn result_from_process_error(
         &self,
         control: &RunControl,
-        snapshot: &CompileSourceSnapshot,
+        snapshot: &CompileSourceSnapshot<'_>,
         engine_log_path: &Path,
         error: RunnerFailure,
     ) -> CompileResult {
@@ -1536,14 +1622,14 @@ impl CompileServiceInner {
             if path.is_empty() {
                 continue;
             }
-            clean = replace_case_insensitive(&clean, &path, replacement);
+            clean = replace_case_insensitive(clean, &path, replacement);
             let forward = path.replace('\\', "/");
             if forward != path {
-                clean = replace_case_insensitive(&clean, &forward, replacement);
+                clean = replace_case_insensitive(clean, &forward, replacement);
             }
             let backward = path.replace('/', "\\");
             if backward != path {
-                clean = replace_case_insensitive(&clean, &backward, replacement);
+                clean = replace_case_insensitive(clean, &backward, replacement);
             }
         }
         truncate_log_tail(&clean, MAX_LOG_CHARACTERS)
@@ -1771,6 +1857,7 @@ impl CompileServiceInner {
     }
 
     fn revoke_owner(&self, owner: &OwnerId) -> usize {
+        lock_recover(&self.artifact_cache).evict_owner(owner);
         let mut state = self.lock_state();
         state.revoked_owners.insert(owner.clone());
         state.latest.retain(|scope, _| &scope.owner != owner);
@@ -1795,6 +1882,7 @@ impl CompileServiceInner {
     }
 
     fn close_workspace(&self, owner: &OwnerId, workspace_id: &WorkspaceId) -> usize {
+        lock_recover(&self.artifact_cache).evict_workspace(owner, workspace_id);
         let mut state = self.lock_state();
         state
             .closed_workspaces
@@ -1823,6 +1911,7 @@ impl CompileServiceInner {
     }
 
     fn shutdown(&self) {
+        lock_recover(&self.artifact_cache).clear();
         let mut state = self.lock_state();
         if state.shutdown {
             return;
@@ -1921,6 +2010,10 @@ impl CompileService {
         executor: Arc<dyn ProcessExecutor>,
     ) -> Result<Self, CompileServiceError> {
         Self::new_with_executor(filesystem, config, executor)
+    }
+
+    pub(crate) fn last_timings(&self) -> Option<CompileStageTimings> {
+        *lock_recover(&self.inner.last_timings)
     }
 }
 

@@ -66,6 +66,7 @@ name = "modutex-document-core"
 version = "0.3.2"
 dependencies = [
  "flate2",
+ "memchr",
  "serde",
  "serde_json",
  "wasm-bindgen",

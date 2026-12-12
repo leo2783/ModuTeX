@@ -1,27 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import fs from 'node:fs';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { FileEvent, FileRef, FileWatchFailure, WriteRequest } from '@modutex/frontend-contracts';
 import { NativeFilesFixture, type NativeFilesWatch } from '../helpers/native-files-fixture.ts';
+import {
+	createSvelteClientHarness,
+	deferred,
+	installWorkbenchDomShims,
+	waitFor,
+	type Deferred,
+	type DOMWindow,
+	type SvelteClientHarness
+} from '../helpers/svelte-client-harness.ts';
 
-type BrowserWindow = Window & typeof globalThis & { close(): void };
 type ClientModule = {
 	mount: (component: unknown, options: { target: HTMLElement }) => unknown;
 	unmount: (instance: unknown) => Promise<void>;
 	flushSync: (fn?: () => void) => void;
 	tick: () => Promise<void>;
 	App: unknown;
-};
-type Deferred<T> = {
-	readonly promise: Promise<T>;
-	readonly resolve: (value: T | PromiseLike<T>) => void;
 };
 type NativeBridge = {
 	openWorkspace(kind: 'file' | 'folder'): Promise<unknown>;
@@ -42,109 +41,10 @@ type NativeBridge = {
 	onWatchError(listener: (value: unknown) => void): () => void;
 };
 
-const require = createRequire(import.meta.url);
-const { JSDOM } = require('jsdom') as {
-	JSDOM: new (html?: string, options?: { url?: string; pretendToBeVisual?: boolean }) => { window: BrowserWindow };
-};
-
-function deferred<T>(): Deferred<T> {
-	let resolve!: (value: T | PromiseLike<T>) => void;
-	const promise = new Promise<T>((done) => { resolve = done; });
-	return { promise, resolve };
-}
-
-async function waitFor<T>(read: () => T | undefined, milliseconds = 10_000, pump?: () => Promise<void> | void): Promise<T> {
-	const deadline = Date.now() + milliseconds;
-	while (Date.now() < deadline) {
-		if (pump) await pump();
-		const value = read();
-		if (value !== undefined) return value;
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-	throw new Error('Timed out waiting for mounted workbench filesystem result');
-}
-
-function installBrowserGlobals(win: BrowserWindow, previous: Map<string, PropertyDescriptor | undefined>) {
-	const keys = [
-		'window', 'Window', 'document', 'navigator', 'location', 'Node', 'Element', 'HTMLElement', 'Document',
-		'DocumentFragment', 'Text', 'Comment', 'HTMLInputElement', 'HTMLButtonElement', 'HTMLDivElement',
-		'HTMLParagraphElement', 'HTMLHeadingElement', 'HTMLSpanElement', 'HTMLTextAreaElement',
-		'HTMLMediaElement', 'HTMLSelectElement', 'HTMLCanvasElement', 'HTMLTableElement', 'HTMLTableSectionElement', 'HTMLTableRowElement',
-		'HTMLTableCellElement', 'HTMLFieldSetElement', 'HTMLFormElement', 'HTMLAnchorElement',
-		'Event', 'EventTarget', 'KeyboardEvent', 'MouseEvent', 'InputEvent', 'MutationObserver',
-		'Range', 'DOMRect', 'Selection', 'NodeFilter', 'getComputedStyle'
-	] as const;
-	for (const key of keys) {
-		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		const value = (win as unknown as Record<string, unknown>)[key];
-		if (value !== undefined) {
-			Object.defineProperty(globalThis, key, {
-				value: key === 'getComputedStyle' && typeof value === 'function'
-					? value.bind(win)
-					: value,
-				writable: true,
-				configurable: true
-			});
-		}
-	}
-	previous.set('requestAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame'));
-	Object.defineProperty(globalThis, 'requestAnimationFrame', {
-		value: (callback: FrameRequestCallback) => setTimeout(callback, 0),
-		writable: true,
-		configurable: true
-	});
-	previous.set('cancelAnimationFrame', Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame'));
-	Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-		value: (id: number) => clearTimeout(id),
-		writable: true,
-		configurable: true
-	});
-
-	class ObserverStub {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	}
-	for (const key of ['ResizeObserver', 'IntersectionObserver']) {
-		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		Object.defineProperty(globalThis, key, { value: ObserverStub, writable: true, configurable: true });
-		Object.defineProperty(win, key, { value: ObserverStub, configurable: true });
-	}
-	Object.defineProperty(win, 'matchMedia', {
-		configurable: true,
-		value: (media: string) => ({
-			// This filesystem scenario uses the wide workbench's visible file sidebar.
-			matches: media === '(min-width: 961px)',
-			media,
-			onchange: null,
-			addListener() {},
-			removeListener() {},
-			addEventListener() {},
-			removeEventListener() {},
-			dispatchEvent() { return false; }
-		})
-	});
-}
-
-function restoreGlobals(previous: Map<string, PropertyDescriptor | undefined>) {
-	for (const [key, descriptor] of previous) {
-		try {
-			if (descriptor === undefined) Reflect.deleteProperty(globalThis, key);
-			else Object.defineProperty(globalThis, key, descriptor);
-		} catch {
-			// Continue restoring the remaining globals.
-		}
-	}
-	previous.clear();
-}
-
 test('mounted App reconciles real host watch events and preserves source ownership', { timeout: 180_000 }, async () => {
-	const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-	const appPath = fileURLToPath(new URL('../../src/App.svelte', import.meta.url)).replaceAll('\\', '/');
-	const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
-	const buildDir = fs.mkdtempSync(join(tmpdir(), 'workbench-file-watch-client-'));
+	let harness: SvelteClientHarness<{ App: unknown }> | null = null;
 	let fixtureDir: string | null = null;
-	let dom: { window: BrowserWindow } | null = null;
+	let dom: { window: DOMWindow } | null = null;
 	let client: ClientModule | null = null;
 	let mounted: unknown;
 	let files: NativeFilesFixture | null = null;
@@ -281,50 +181,29 @@ test('mounted App reconciles real host watch events and preserves source ownersh
 			}
 		};
 
-		const normalizedEntry = join(buildDir, 'entry.js').replaceAll('\\', '/');
-		fs.writeFileSync(normalizedEntry, `import { mount, unmount, flushSync, tick } from 'svelte';
-import App from ${JSON.stringify(appPath)};
-export { mount, unmount, flushSync, tick, App };
-`);
-		await build({
-			configFile: false,
-			worker: { format: 'es' },
-			root: frontendRoot,
-			plugins: [svelte({ emitCss: false })],
-			resolve: { dedupe: ['svelte'], conditions: ['browser', 'default'] },
-			build: {
-				write: true,
-				outDir: buildDir,
-				emptyOutDir: false,
-				lib: {
-					entry: normalizedEntry,
-					formats: ['es'],
-					fileName: () => 'workbench-file-watch-client.mjs'
-				},
-				sourcemap: false,
-				minify: false
-			},
-			logLevel: 'silent'
-		});
-
-		dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
-			url: 'https://modutex.test/#/workbench',
-			pretendToBeVisual: true
-		});
-		installBrowserGlobals(dom.window, previousGlobals);
-		// JSDOM lacks layout measurement; actual geometry is checked in Chromium.
-		Object.defineProperty(dom.window.Range.prototype, 'getClientRects', { value: () => [] });
-		Object.defineProperty(dom.window.Range.prototype, 'getBoundingClientRect', { value: () => new dom!.window.DOMRect() });
-		Object.defineProperty(dom.window, 'modutexFiles', { value: native, configurable: true });
 		let confirmCount = 0;
-		Object.defineProperty(dom.window, 'confirm', {
-			configurable: true,
-			value: () => { confirmCount++; return true; }
+		harness = await createSvelteClientHarness<{ App: unknown }>({
+			prefix: 'workbench-file-watch-client-',
+			componentUrl: new URL('../../src/App.svelte', import.meta.url),
+			exportName: 'App',
+			bundleName: 'workbench-file-watch-client.mjs',
+			workerFormat: 'es',
+			url: 'https://modutex.test/#/workbench',
+			pretendToBeVisual: true,
+			setupDom: (d, prev) => {
+				const restore = installWorkbenchDomShims(d.window, prev);
+				Object.defineProperty(d.window, 'modutexFiles', { value: native, configurable: true });
+				Object.defineProperty(d.window, 'confirm', {
+					configurable: true,
+					value: () => { confirmCount++; return true; }
+				});
+				return restore;
+			}
 		});
-		client = await import(pathToFileURL(join(buildDir, 'workbench-file-watch-client.mjs')).href) as ClientModule;
+		dom = harness.dom;
+		client = harness.client as ClientModule;
 		const api = client;
-		const container = dom.window.document.getElementById('app');
-		assert.ok(container);
+		const container = harness.target;
 		mounted = api.mount(api.App, { target: container });
 		api.flushSync();
 		await api.tick();
@@ -586,12 +465,9 @@ export { mount, unmount, flushSync, tick, App };
 		}
 		stopAllNativeWatchesForCleanup(activeWatches);
 		try { files?.close(); } catch { /* continue cleanup */ }
-		if (dom) {
-			try { dom.window.close(); } catch { /* continue cleanup */ }
-			dom = null;
-		}
-		restoreGlobals(previousGlobals);
-		fs.rmSync(buildDir, { recursive: true, force: true });
+		harness?.dispose();
+		harness = null;
+		dom = null;
 		if (fixtureDir) {
 			if (dirname(fixtureDir) !== tmpdir() || !basename(fixtureDir).startsWith('modutex-workbench-files-')) {
 				throw new Error('Unsafe fixture cleanup');

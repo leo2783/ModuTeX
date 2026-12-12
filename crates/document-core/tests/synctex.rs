@@ -44,6 +44,31 @@ fn cjk_punctuation_rules_preserve_signed_width_and_navigation() {
 }
 
 #[test]
+fn signed_rule_interiors_map_to_their_source_across_scales() {
+    for width in [-422052, -65536, -1, 0, 1, 65536, 422052] {
+        for unit in ["1", "3", "16"] {
+            // A nearby competing record makes an incorrect distance observable.
+            let records = format!(
+                "{{1\nr1,2:{},101:0,0,0\nr1,5:100,100:{width},0,0\n}}1\n",
+                100 + width
+            );
+            let bytes = document("Input:1:article.tex\n", &records, unit, "1000", "0", "0");
+            let index = SynctexIndex::parse(&bytes).unwrap();
+            let target = index.forward_search("article.tex", 5, None).unwrap();
+            let expected =
+                f64::from(width) * unit.parse::<f64>().unwrap() * 7200.0 / 7227.0 / 65536.0;
+            assert!((target.width - expected).abs() < 1e-12);
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let hit = index
+                    .inverse_search(1, target.x + fraction * target.width, target.y)
+                    .unwrap();
+                assert_eq!((hit.path.as_str(), hit.line), ("article.tex", 5));
+            }
+        }
+    }
+}
+
+#[test]
 fn forward_and_inverse_search_use_pdf_points_and_preserve_source_identity() {
     let source = r"C:\Users\TeX\文档\main.tex";
     let inputs = format!("Input:17:{source}\n");

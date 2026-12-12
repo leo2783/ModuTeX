@@ -1,240 +1,105 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { inventoryFrontend } from '../../../scripts/licensing/frontend-artifacts.mjs';
+import { digest, withTempDir, writeEntryWithMap } from './helpers.mjs';
 
-const portable = value => value.split(path.sep).join('/');
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-
-async function createBaseTree() {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'package-containment-root-'));
-  const dist = path.join(root, 'apps/frontend/dist-tauri');
-  await mkdir(dist, { recursive: true });
-  return { root, dist };
+async function withPkgTree(fn) {
+	return withTempDir('package-containment-root-', async (root) => {
+		const dist = path.join(root, 'apps/frontend/dist-tauri');
+		await mkdir(dist, { recursive: true });
+		return fn({ root, dist });
+	});
 }
 
 test('internal regular package.json and license evidence are accepted with valid hashes', async () => {
-  const { root, dist } = await createBaseTree();
-  try {
-    const pkgDir = path.join(root, 'node_modules/internal-pkg');
-    await mkdir(pkgDir, { recursive: true });
+	await withPkgTree(async ({ root, dist }) => {
+		const pkgDir = path.join(root, 'node_modules/internal-pkg');
+		await mkdir(pkgDir, { recursive: true });
+		const manifest = JSON.stringify({ name: 'internal-pkg', version: '1.0.0', license: 'MIT' }, null, 2);
+		const license = 'MIT License\nCopyright (c) 2026 ModuTex\n';
+		const source = 'export const msg = "ok";\n';
+		await writeFile(path.join(pkgDir, 'package.json'), manifest, 'utf8');
+		await writeFile(path.join(pkgDir, 'LICENSE'), license, 'utf8');
+		await writeFile(path.join(pkgDir, 'index.js'), source, 'utf8');
+		await writeEntryWithMap(dist, 'index.js', 'const msg = "ok";\n', ['../../../node_modules/internal-pkg/index.js'], [source]);
 
-    const manifestContent = JSON.stringify({ name: 'internal-pkg', version: '1.0.0', license: 'MIT' }, null, 2);
-    const licenseContent = 'MIT License\nCopyright (c) 2026 ModuTex\n';
-    const sourceContent = 'export const msg = "ok";\n';
-
-    await writeFile(path.join(pkgDir, 'package.json'), manifestContent, 'utf8');
-    await writeFile(path.join(pkgDir, 'LICENSE'), licenseContent, 'utf8');
-    await writeFile(path.join(pkgDir, 'index.js'), sourceContent, 'utf8');
-
-    await writeFile(path.join(dist, 'index.js'), 'const msg = "ok";\n', 'utf8');
-    await writeFile(
-      path.join(dist, 'index.js.map'),
-      JSON.stringify({
-        version: 3,
-        sources: ['../../../node_modules/internal-pkg/index.js'],
-        sourcesContent: [sourceContent]
-      }),
-      'utf8'
-    );
-
-    const result = await inventoryFrontend(root);
-    assert.equal(result.verdict, 'inventory-only-not-license-clearance');
-    assert.equal(result.packages.length, 1);
-
-    const pkg = result.packages[0];
-    assert.equal(pkg.name, 'internal-pkg');
-    assert.equal(pkg.version, '1.0.0');
-    assert.equal(pkg.declaredLicense, 'MIT');
-    assert.equal(pkg.manifestSha256, digest(Buffer.from(manifestContent)));
-    assert.equal(pkg.documents.length, 1);
-    assert.equal(pkg.documents[0].path, 'node_modules/internal-pkg/LICENSE');
-    assert.equal(pkg.documents[0].text, licenseContent);
-    assert.equal(pkg.documents[0].sha256, digest(Buffer.from(licenseContent)));
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+		const result = await inventoryFrontend(root);
+		assert.equal(result.verdict, 'inventory-only-not-license-clearance');
+		assert.equal(result.packages.length, 1);
+		const [pkg] = result.packages;
+		assert.equal(pkg.name, 'internal-pkg');
+		assert.equal(pkg.version, '1.0.0');
+		assert.equal(pkg.declaredLicense, 'MIT');
+		assert.equal(pkg.manifestSha256, digest(Buffer.from(manifest)));
+		assert.equal(pkg.documents.length, 1);
+		assert.equal(pkg.documents[0].path, 'node_modules/internal-pkg/LICENSE');
+		assert.equal(pkg.documents[0].text, license);
+		assert.equal(pkg.documents[0].sha256, digest(Buffer.from(license)));
+	});
 });
 
 test('directory named LICENSE is ignored from documents and reported as missing-license-documents', async () => {
-  const { root, dist } = await createBaseTree();
-  try {
-    const pkgDir = path.join(root, 'node_modules/dir-as-license');
-    await mkdir(pkgDir, { recursive: true });
+	await withPkgTree(async ({ root, dist }) => {
+		const pkgDir = path.join(root, 'node_modules/dir-as-license');
+		await mkdir(path.join(pkgDir, 'LICENSE'), { recursive: true });
+		const source = 'export const test = true;\n';
+		await writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'dir-as-license', version: '1.0.0', license: 'MIT' }), 'utf8');
+		await writeFile(path.join(pkgDir, 'index.js'), source, 'utf8');
+		await writeFile(path.join(pkgDir, 'LICENSE/nested.txt'), 'nested content\n', 'utf8');
+		await writeEntryWithMap(dist, 'index.js', 'const test = true;\n', ['../../../node_modules/dir-as-license/index.js'], [source]);
 
-    const manifestContent = JSON.stringify({ name: 'dir-as-license', version: '1.0.0', license: 'MIT' });
-    const sourceContent = 'export const test = true;\n';
-
-    await writeFile(path.join(pkgDir, 'package.json'), manifestContent, 'utf8');
-    await writeFile(path.join(pkgDir, 'index.js'), sourceContent, 'utf8');
-
-    // Create a subdirectory named LICENSE (not a file or symlink)
-    const fakeLicenseDir = path.join(pkgDir, 'LICENSE');
-    await mkdir(fakeLicenseDir, { recursive: true });
-    await writeFile(path.join(fakeLicenseDir, 'nested.txt'), 'nested content\n', 'utf8');
-
-    await writeFile(path.join(dist, 'index.js'), 'const test = true;\n', 'utf8');
-    await writeFile(
-      path.join(dist, 'index.js.map'),
-      JSON.stringify({
-        version: 3,
-        sources: ['../../../node_modules/dir-as-license/index.js'],
-        sourcesContent: [sourceContent]
-      }),
-      'utf8'
-    );
-
-    const result = await inventoryFrontend(root);
-    assert.equal(result.verdict, 'inventory-only-not-license-clearance');
-    assert.equal(result.packages.length, 1);
-
-    const pkg = result.packages[0];
-    assert.equal(pkg.name, 'dir-as-license');
-    // Directory is not collected into documents
-    assert.deepEqual(pkg.documents, []);
-
-    // Accurately assert missing-license-documents unresolved finding
-    const missingFinding = result.unresolved.find(
-      u => u.kind === 'missing-license-documents' && u.path === 'node_modules/dir-as-license'
-    );
-    assert.ok(missingFinding, 'Must report missing-license-documents for package whose LICENSE is a directory');
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+		const result = await inventoryFrontend(root);
+		assert.equal(result.verdict, 'inventory-only-not-license-clearance');
+		assert.equal(result.packages.length, 1);
+		assert.equal(result.packages[0].name, 'dir-as-license');
+		assert.deepEqual(result.packages[0].documents, []);
+		assert.ok(result.unresolved.find((u) => u.kind === 'missing-license-documents' && u.path === 'node_modules/dir-as-license'));
+	});
 });
 
-test('license-file link escaping repository is rejected with PACKAGE_FILE_OUTSIDE_REPOSITORY', async () => {
-  const { root, dist } = await createBaseTree();
-  const externalDir = await mkdtemp(path.join(os.tmpdir(), 'package-containment-ext-license-'));
-  try {
-    const externalSub = path.join(externalDir, 'sub');
-    await mkdir(externalSub, { recursive: true });
-    await writeFile(
-      path.join(externalSub, 'LICENSE'),
-      'External proprietary license\n',
-      'utf8'
-    );
-
-    const pkgDir = path.join(root, 'node_modules/escaped-license-pkg');
-    await mkdir(pkgDir, { recursive: true });
-    await writeFile(
-      path.join(pkgDir, 'package.json'),
-      JSON.stringify({ name: 'escaped-license-pkg', version: '1.0.0' }),
-      'utf8'
-    );
-    const sourceContent = 'export const testLicense = true;\n';
-    await writeFile(path.join(pkgDir, 'index.js'), sourceContent, 'utf8');
-
-    // Create a link named LICENSE that escapes root:
-    // First attempt file symlink directly to externalSub/LICENSE.
-    // On Windows unprivileged environments where file symlink fails,
-    // fallback to directory junction named LICENSE pointing to externalSub.
-    // In both cases, entry.isSymbolicLink() is true, and realpath(LICENSE) resolves
-    // outside repository, causing readContained to reject with PACKAGE_FILE_OUTSIDE_REPOSITORY.
-    const licenseLink = path.join(pkgDir, 'LICENSE');
-    try {
-      await symlink(path.join(externalSub, 'LICENSE'), licenseLink, 'file');
-    } catch {
-      await symlink(externalSub, licenseLink, 'junction');
-    }
-
-    await writeFile(path.join(dist, 'index.js'), 'const testLicense = true;\n', 'utf8');
-    await writeFile(
-      path.join(dist, 'index.js.map'),
-      JSON.stringify({
-        version: 3,
-        sources: ['../../../node_modules/escaped-license-pkg/index.js'],
-        sourcesContent: [sourceContent]
-      }),
-      'utf8'
-    );
-
-    await assert.rejects(
-      async () => {
-        await inventoryFrontend(root);
-      },
-      error => {
-        assert.ok(error instanceof Error, 'Expected an Error');
-        assert.match(
-          error.message,
-          /^PACKAGE_FILE_OUTSIDE_REPOSITORY: node_modules\/escaped-license-pkg\/LICENSE$/,
-          `Expected PACKAGE_FILE_OUTSIDE_REPOSITORY: node_modules/escaped-license-pkg/LICENSE, got: ${error.message}`
-        );
-        return true;
-      }
-    );
-  } finally {
-    // Delete root first so junction is cleanly removed without deleting external target
-    await rm(root, { recursive: true, force: true });
-    await rm(externalDir, { recursive: true, force: true });
-  }
-});
-
-test('manifest path symlink or directory junction escaping repository is rejected with PACKAGE_FILE_OUTSIDE_REPOSITORY', async () => {
-  const { root, dist } = await createBaseTree();
-  const externalDir = await mkdtemp(path.join(os.tmpdir(), 'package-containment-ext-pkg-'));
-  try {
-    await writeFile(
-      path.join(externalDir, 'package.json'),
-      JSON.stringify({ name: 'escaped-pkg', version: '9.9.9' }),
-      'utf8'
-    );
-
-    // Keep mapped source internal under pkgDir/index.js
-    const pkgDir = path.join(root, 'node_modules/escaped-pkg');
-    await mkdir(pkgDir, { recursive: true });
-    const sourceContent = 'export const val = 123;\n';
-    await writeFile(path.join(pkgDir, 'index.js'), sourceContent, 'utf8');
-
-    // Create manifest link named package.json in pkgDir that escapes repository.
-    // Try genuine file symlink first. If Windows unprivileged environment lacks SeCreateSymbolicLinkPrivilege,
-    // fallback to directory junction named package.json pointing to externalDir.
-    // In readContained:
-    //   const actual = await realpath(manifestPath);
-    //   if (!inside(root, actual)) throw new Error(`PACKAGE_FILE_OUTSIDE_REPOSITORY: ${relative(file)}`);
-    //   if (!(await stat(actual)).isFile()) throw new Error(`PACKAGE_FILE_NOT_FILE: ${relative(file)}`);
-    // Since realpath check occurs BEFORE isFile(), a junction named package.json genuinely triggers
-    // PACKAGE_FILE_OUTSIDE_REPOSITORY without moving mapped source outside repository!
-    const packageJsonLink = path.join(pkgDir, 'package.json');
-    let usedJunctionFallback = false;
-    try {
-      await symlink(path.join(externalDir, 'package.json'), packageJsonLink, 'file');
-    } catch {
-      await symlink(externalDir, packageJsonLink, 'junction');
-      usedJunctionFallback = true;
-    }
-
-    await writeFile(path.join(dist, 'index.js'), 'const val = 123;\n', 'utf8');
-    await writeFile(
-      path.join(dist, 'index.js.map'),
-      JSON.stringify({
-        version: 3,
-        sources: ['../../../node_modules/escaped-pkg/index.js'],
-        sourcesContent: [sourceContent]
-      }),
-      'utf8'
-    );
-
-    await assert.rejects(
-      async () => {
-        await inventoryFrontend(root);
-      },
-      error => {
-        assert.ok(error instanceof Error, 'Expected an Error');
-        assert.match(
-          error.message,
-          /^PACKAGE_FILE_OUTSIDE_REPOSITORY: node_modules\/escaped-pkg\/package\.json$/,
-          `Expected PACKAGE_FILE_OUTSIDE_REPOSITORY error, got: ${error.message}`
-        );
-        return true;
-      }
-    );
-  } finally {
-    // Delete root first so junction is cleanly removed without deleting external target
-    await rm(root, { recursive: true, force: true });
-    await rm(externalDir, { recursive: true, force: true });
-  }
-});
+for (const [title, pkgName, escapedFile, extPrefix, expectedRel] of [
+	[
+		'license-file link escaping repository is rejected with PACKAGE_FILE_OUTSIDE_REPOSITORY',
+		'escaped-license-pkg', 'LICENSE', 'package-containment-ext-license-',
+		'node_modules/escaped-license-pkg/LICENSE'
+	],
+	[
+		'manifest path symlink or directory junction escaping repository is rejected with PACKAGE_FILE_OUTSIDE_REPOSITORY',
+		'escaped-pkg', 'package.json', 'package-containment-ext-pkg-',
+		'node_modules/escaped-pkg/package.json'
+	]
+]) {
+	test(title, async () => {
+		await withTempDir(extPrefix, async (externalDir) => {
+			await withPkgTree(async ({ root, dist }) => {
+				const externalTargetDir = escapedFile === 'LICENSE' ? path.join(externalDir, 'sub') : externalDir;
+				await mkdir(externalTargetDir, { recursive: true });
+				await writeFile(
+					path.join(externalTargetDir, escapedFile),
+					escapedFile === 'LICENSE' ? 'External proprietary license\n' : JSON.stringify({ name: pkgName, version: '9.9.9' }),
+					'utf8'
+				);
+				const pkgDir = path.join(root, 'node_modules', pkgName);
+				await mkdir(pkgDir, { recursive: true });
+				if (escapedFile !== 'package.json') {
+					await writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ name: pkgName, version: '1.0.0' }), 'utf8');
+				}
+				const source = 'export const val = 123;\n';
+				await writeFile(path.join(pkgDir, 'index.js'), source, 'utf8');
+				const linkPath = path.join(pkgDir, escapedFile);
+				try {
+					await symlink(path.join(externalTargetDir, escapedFile), linkPath, 'file');
+				} catch {
+					await symlink(externalTargetDir, linkPath, 'junction');
+				}
+				await writeEntryWithMap(dist, 'index.js', 'const val = 123;\n', [`../../../node_modules/${pkgName}/index.js`], [source]);
+				await assert.rejects(
+					() => inventoryFrontend(root),
+					(error) => error instanceof Error && error.message === `PACKAGE_FILE_OUTSIDE_REPOSITORY: ${expectedRel}`
+				);
+			});
+		});
+	});
+}

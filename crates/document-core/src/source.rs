@@ -285,8 +285,12 @@ impl SourceDocument {
         }
     }
 
-    fn slice(&self, from: usize, to: usize) -> Vec<Piece> {
-        let mut result = Vec::new();
+    fn visit_range(
+        &self,
+        from: usize,
+        to: usize,
+        mut visit: impl FnMut(&Arc<Segment>, usize, usize),
+    ) {
         let mut cursor = 0usize;
 
         for piece in &self.pieces {
@@ -298,19 +302,27 @@ impl SourceDocument {
             let overlap_start = from.max(cursor);
             let overlap_end = to.min(end);
             if overlap_start < overlap_end {
-                append(
-                    &mut result,
-                    Piece {
-                        source: Arc::clone(&piece.source),
-                        from: piece.from + (overlap_start - cursor),
-                        to: piece.from + (overlap_end - cursor),
-                    },
+                visit(
+                    &piece.source,
+                    piece.from + (overlap_start - cursor),
+                    piece.from + (overlap_end - cursor),
                 );
             }
             cursor = end;
         }
+    }
 
-        result
+    fn append_range(&self, target: &mut Vec<Piece>, from: usize, to: usize) {
+        self.visit_range(from, to, |source, from, to| {
+            append(
+                target,
+                Piece {
+                    source: Arc::clone(source),
+                    from,
+                    to,
+                },
+            );
+        });
     }
 
     pub fn read(&self, from: usize, to: usize) -> Result<String, SourceError> {
@@ -319,13 +331,13 @@ impl SourceDocument {
         self.check_boundary(to)?;
 
         let mut result = String::new();
-        for piece in self.slice(from, to) {
-            let text = piece
-                .source
-                .text_slice(piece.from, piece.to)
-                .ok_or(SourceError::Range)?;
-            result.push_str(text);
-        }
+        self.visit_range(from, to, |source, start, end| {
+            result.push_str(
+                source
+                    .text_slice(start, end)
+                    .expect("validated scalar boundaries"),
+            );
+        });
         Ok(result)
     }
 
@@ -409,9 +421,7 @@ impl SourceDocument {
         let mut cursor = 0usize;
 
         for patch in &active {
-            for piece in self.slice(cursor, patch.from) {
-                append(&mut pieces, piece);
-            }
+            self.append_range(&mut pieces, cursor, patch.from);
 
             if !patch.insert.is_empty() {
                 let source = Arc::new(Segment::new(patch.insert.clone()));
@@ -428,9 +438,7 @@ impl SourceDocument {
             cursor = patch.to;
         }
 
-        for piece in self.slice(cursor, self.length) {
-            append(&mut pieces, piece);
-        }
+        self.append_range(&mut pieces, cursor, self.length);
 
         compact(&mut pieces)?;
 

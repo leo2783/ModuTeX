@@ -1,43 +1,15 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { createSvelteClientHarness, toPosixPath } from '../helpers/svelte-client-harness.ts';
 
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
-	JSDOM: new (html: string, options: { url: string; pretendToBeVisual: boolean }) => {
-		window: Window & typeof globalThis & { close(): void };
-	};
-};
-const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
-	url: 'https://modutex.test',
-	pretendToBeVisual: true
-});
-
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/');
-const dockPath = fileURLToPath(new URL('../../src/components/WorkbenchDock.svelte', import.meta.url)).replaceAll('\\', '/');
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-panel-layout-'));
-const previous = new Map<string, PropertyDescriptor | undefined>();
-const globals = [
-	'window', 'document', 'navigator', 'location', 'Node', 'Element', 'HTMLElement', 'Text', 'Comment',
-	'CharacterData', 'Attr', 'Document', 'DocumentFragment', 'HTMLDivElement', 'HTMLButtonElement', 'HTMLSpanElement', 'HTMLParagraphElement',
-	'HTMLMediaElement', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLTemplateElement', 'HTMLStyleElement', 'Event', 'EventTarget', 'CustomEvent',
-	'KeyboardEvent', 'MouseEvent', 'MutationObserver', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame'
-];
-for (const key of globals) {
-	previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-	const value = key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : Reflect.get(dom.window, key);
-	if (value !== undefined) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-}
-
-const harnessPath = path.join(tempDir, 'WorkbenchDockHarness.svelte').replaceAll('\\', '/');
-const entryPath = path.join(tempDir, 'entry.js');
-fs.writeFileSync(harnessPath, `<script lang="ts">
-	import WorkbenchDock from '${dockPath}';
+const dockPath = toPosixPath(new URL('../../src/components/WorkbenchDock.svelte', import.meta.url));
+const harness = await createSvelteClientHarness<{ TerminalPanelHarness: unknown }>({
+	prefix: 'terminal-panel-layout-',
+	bundleName: 'terminal-panel-client.mjs',
+	pretendToBeVisual: true,
+	files: {
+		'WorkbenchDockHarness.svelte': `<script lang="ts">
+	import WorkbenchDock from ${JSON.stringify(dockPath)};
 	let { onState }: { onState: (state: { sizes: number[][]; starts: number[][]; fitCount: () => number; wasDisposed: () => boolean; wasClosed: () => boolean }) => void } = $props();
 	let activeTab: 'problems' | 'output' | 'terminal' | null = $state(null);
 	const sizes: number[][] = [];
@@ -66,48 +38,15 @@ fs.writeFileSync(harnessPath, `<script lang="ts">
 <div class="terminal-test-container">
 	<WorkbenchDock bind:activeTab workspaceId="test-workspace" locale="en" terminalSessionFactory={sessionFactory} terminalViewFactory={viewFactory} />
 </div>
-`);
-fs.writeFileSync(entryPath, `import { mount, unmount, flushSync, tick } from 'svelte';
-import TerminalPanelHarness from '${harnessPath}';
-export { mount, unmount, flushSync, tick, TerminalPanelHarness };
-`);
-
-await build({
-	configFile: false,
-	root: frontendRoot,
-	plugins: [svelte({ emitCss: false })],
-	resolve: { dedupe: ['svelte'], conditions: ['browser', 'default'] },
-	build: {
-		write: true,
-		outDir: tempDir,
-		emptyOutDir: false,
-		lib: { entry: entryPath, formats: ['es'], fileName: () => 'terminal-panel-client.mjs' },
-		rollupOptions: { external: [] },
-		sourcemap: false,
-		minify: false
+`
 	},
-	logLevel: 'silent'
+	entrySource: ({ filePath }) => `import { mount, unmount, flushSync, tick } from 'svelte';
+import TerminalPanelHarness from ${JSON.stringify(filePath('WorkbenchDockHarness.svelte'))};
+export { mount, unmount, flushSync, tick, TerminalPanelHarness };
+`
 });
-
-const client = await import(pathToFileURL(path.join(tempDir, 'terminal-panel-client.mjs')).href) as {
-	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
-	unmount: (component: unknown) => Promise<void>;
-	flushSync: () => void;
-	tick: () => Promise<void>;
-	TerminalPanelHarness: unknown;
-};
-
-after(async () => {
-	try {
-		dom.window.close();
-		fs.rmSync(tempDir, { recursive: true, force: true });
-	} finally {
-		for (const [key, descriptor] of previous) {
-			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-			else Reflect.deleteProperty(globalThis, key);
-		}
-	}
-});
+const { dom, client } = harness;
+after(() => harness.dispose());
 
 test('bottom dock resizes with pointer and keyboard, preserves the hidden PTY, and stops only on the terminal action', { timeout: 180_000 }, async () => {
 	const target = dom.window.document.getElementById('app');

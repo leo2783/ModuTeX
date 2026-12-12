@@ -108,6 +108,22 @@ fn quoted_values(block: &str) -> Vec<&str> {
         .collect()
 }
 
+fn extract_between<'a>(src: &'a str, start: &str, end: &str, label: &str) -> &'a str {
+    src.split_once(start)
+        .expect(label)
+        .1
+        .split_once(end)
+        .expect(label)
+        .0
+}
+
+fn assert_permission_toml(src: &str, identifier: Option<&str>, expected: &[&str], label: &str) {
+    if let Some(id) = identifier {
+        assert!(src.lines().any(|line| line.trim() == format!("identifier = \"{id}\"")));
+    }
+    assert_eq!(quoted_values(extract_between(src, "commands.allow = [", "]", label)), expected);
+}
+
 #[test]
 fn capability_and_build_manifest_have_the_closed_integrated_allowlist() {
     let capability: serde_json::Value =
@@ -138,118 +154,32 @@ fn capability_and_build_manifest_have_the_closed_integrated_allowlist() {
         "dialog:allow-message",
     ];
     expected_permissions.extend(UPDATER_PERMISSIONS.iter().copied());
-    assert_eq!(
-        capability["permissions"],
-        serde_json::json!(expected_permissions)
-    );
+    assert_eq!(capability["permissions"], serde_json::json!(expected_permissions));
 
-    let new_window_permission = include_str!("../../permissions/frontend-new-window.toml");
-    assert!(new_window_permission
-        .lines()
-        .any(|line| line.trim() == "identifier = \"allow-frontend-new-window\""));
-    let new_window_commands = new_window_permission
-        .split_once("commands.allow = [")
-        .expect("new-window command permission")
-        .1
-        .split_once(']')
-        .expect("closed new-window command permission")
-        .0;
-    assert_eq!(quoted_values(new_window_commands), NEW_WINDOW_COMMANDS);
+    assert_permission_toml(include_str!("../../permissions/frontend-new-window.toml"), Some("allow-frontend-new-window"), NEW_WINDOW_COMMANDS, "new-window permission");
+    assert_permission_toml(include_str!("../../permissions/frontend_files.toml"), None, G2_FILE_COMMANDS, "frontend files permission");
+    assert_permission_toml(include_str!("../../permissions/frontend-compile.toml"), Some("allow-frontend-compile"), &[
+        "frontend_start_compile", "frontend_compile_result", "frontend_cancel_compile",
+        "frontend_take_compile_pdf", "frontend_take_compile_synctex",
+    ], "compile permission");
+    assert_permission_toml(include_str!("../../permissions/frontend_compile_config.toml"), Some("allow-frontend-compile-config"), &[
+        "frontend_get_compile_config", "frontend_update_compile_config",
+    ], "compile config permission");
+    assert_permission_toml(include_str!("../../permissions/frontend-mcp.toml"), None, &[
+        "frontend_get_mcp_compile_command_permission", "frontend_set_mcp_compile_command_permission",
+        "frontend_mcp_set_enabled", "frontend_mcp_reply",
+    ], "mcp permission");
 
-    let permission_block = include_str!("../../permissions/frontend_files.toml")
-        .split_once("commands.allow = [")
-        .expect("frontend command permission")
-        .1
-        .split_once(']')
-        .expect("closed frontend command permission")
-        .0;
-    assert_eq!(quoted_values(permission_block), G2_FILE_COMMANDS);
-
-    let compile_permission = include_str!("../../permissions/frontend-compile.toml");
-    assert!(compile_permission
-        .lines()
-        .any(|line| line.trim() == "identifier = \"allow-frontend-compile\""));
-    let compile_commands = compile_permission
-        .split_once("commands.allow = [")
-        .expect("compile command permission")
-        .1
-        .split_once(']')
-        .expect("closed compile command permission")
-        .0;
-    assert_eq!(
-        quoted_values(compile_commands),
-        &[
-            "frontend_start_compile",
-            "frontend_compile_result",
-            "frontend_cancel_compile",
-            "frontend_take_compile_pdf",
-            "frontend_take_compile_synctex",
-        ]
-    );
-    let config_permission = include_str!("../../permissions/frontend_compile_config.toml");
-    assert!(config_permission
-        .lines()
-        .any(|line| line.trim() == "identifier = \"allow-frontend-compile-config\""));
-    let config_commands = config_permission
-        .split_once("commands.allow = [")
-        .expect("compile config command permission")
-        .1
-        .split_once(']')
-        .expect("closed compile config command permission")
-        .0;
-    assert_eq!(
-        quoted_values(config_commands),
-        &[
-            "frontend_get_compile_config",
-            "frontend_update_compile_config",
-        ]
-    );
-
-    let mcp_permission = include_str!("../../permissions/frontend-mcp.toml");
-    let mcp_commands = mcp_permission
-        .split_once("commands.allow = [")
-        .unwrap()
-        .1
-        .split_once(']')
-        .unwrap()
-        .0;
-    assert_eq!(
-        quoted_values(mcp_commands),
-        &[
-            "frontend_get_mcp_compile_command_permission",
-            "frontend_set_mcp_compile_command_permission",
-            "frontend_mcp_set_enabled",
-            "frontend_mcp_reply",
-        ]
-    );
-
+    let build_rs = include_str!("../../build.rs");
+    let base = extract_between(build_rs, "const BASE_COMMANDS: &[&str] = &[", "];", "base commands");
     #[cfg(feature = "mcp")]
     let manifest_block = format!(
-        "{}\n{}",
-        include_str!("../../build.rs")
-            .split_once("const BASE_COMMANDS: &[&str] = &[")
-            .expect("Tauri app manifest base command list")
-            .1
-            .split_once("];")
-            .expect("closed Tauri app manifest base command list")
-            .0,
-        include_str!("../../build.rs")
-            .split_once("const MCP_COMMANDS: &[&str] = &[")
-            .expect("Tauri app manifest mcp command list")
-            .1
-            .split_once("];")
-            .expect("closed Tauri app manifest mcp command list")
-            .0
+        "{base}\n{}",
+        extract_between(build_rs, "const MCP_COMMANDS: &[&str] = &[", "];", "mcp commands")
     );
     #[cfg(feature = "mcp")]
     let manifest_block = manifest_block.as_str();
     #[cfg(not(feature = "mcp"))]
-    let manifest_block = include_str!("../../build.rs")
-        .split_once("const BASE_COMMANDS: &[&str] = &[")
-        .expect("Tauri app manifest command list")
-        .1
-        .split_once("];")
-        .expect("closed Tauri app manifest command list")
-        .0;
+    let manifest_block = base;
     assert_eq!(quoted_values(manifest_block), MANIFEST_COMMANDS);
 }

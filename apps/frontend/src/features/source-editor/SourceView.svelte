@@ -12,14 +12,11 @@
 	import { createSourceState, sourceState, sourcePatches, sourcePatchTransaction, historyTransaction, savedCheckpoint, insertionTarget, insertionTransaction, metadataClearTransaction, type InsertionTarget } from './state.ts';
 	import { cellMoveTransaction } from './cell-move.ts';
 	import { structureTransaction, type TextStructure } from './structure.ts';
-	import MathPanel from '../math/MathPanel.svelte';
 	import ToolbarIcon from '../../components/ToolbarIcon.svelte';
-	import CodePanel from '../code/CodePanel.svelte';
 	import { codeAt, codeEditTransaction, type LocatedCode, type CodeDraft } from '../code/source.ts';
 	import { withCodePreamble } from '../code/wrapping.ts';
 	import { equationAt, equationSource, matrixSource, type EquationDraft, type LocatedEquation } from '../math/source.ts';
 	import { equationEditTransaction } from '../math/editor.ts';
-	import TablePanel from '../tables/TablePanel.svelte';
 	import { tableAt, type TableDraft } from '../tables/source.ts';
 	import { rangeInsertionTarget, sourceNavigationTransaction } from './state.ts';
 	import { diagnosticSourceSpan, type DiagnosticNavigationRequest } from './diagnostics.ts';
@@ -172,6 +169,14 @@
 	let visualInsertion: { span: SourceSpan; inlineOnly: boolean; atCaret?: boolean } | null = null;
 	let toolOwner: 'source' | 'visual' = 'source';
 	let mathPanelHost = $state.raw<HTMLDivElement | null>(null), tablePanelHost = $state.raw<HTMLDivElement | null>(null);
+	let mathPanelVisited = $state(false);
+	let tablePanelVisited = $state(false);
+	let codePanelVisited = $state(false);
+	$effect(() => {
+		if (tool === 'matrix' || (tool === 'equation' && mode === 'source')) mathPanelVisited = true;
+		if (tool === 'table') tablePanelVisited = true;
+		if (tool === 'code') codePanelVisited = true;
+	});
 	let pendingPackage = $state.raw<{ source: string; plan: PackagePlan } | null>(null);
 	function insertTable(source: string, booktabs = false) {
 		if (!editor || !insertion || !active || saving || tool !== 'table') return;
@@ -999,9 +1004,9 @@
 	{#if toolError}<p class="tool-error" role="alert">{toolMessage(toolError)}</p>{/if}
 	<div class="cell-actions-bar" bind:this={cellToolbarTarget} hidden={mode !== 'visual'}></div>
 	{#if parserFailed}<div class="parser-error" role="alert"><span>{t('解析中斷，原始碼仍可編輯。', 'Parsing stopped. The source is still editable.')}</span><button class="text-button" onclick={() => retryParser?.()} disabled={saving || tool !== null}>{t('重新解析', 'Parse again')}</button></div>{/if}
-	<div bind:this={mathPanelHost} hidden={tool !== 'matrix' && !(tool === 'equation' && mode === 'source')}><MathPanel kind={tool === 'matrix' ? 'matrix' : 'equation'} showSource={mode === 'source'} {locale} active={active && (tool === 'matrix' || tool === 'equation' && mode === 'source')} initialDraft={equation?.draft ?? (insertInline ? { latex: '', inline: true } : null)} sessionKey={equationKey} editing={equation !== null} onEquation={applyEquation} onInsert={insert} onClose={closeTool} /></div>
-	<div bind:this={tablePanelHost} hidden={tool !== 'table'}><TablePanel {locale} active={active && tool === 'table'} locked={pendingPackage !== null} initialDraft={tableDraft} sessionKey={tableKey} editing={editingTable} onInsert={insertTable} onClose={closeTool} /></div>
-	<div bind:this={codePanelHost} hidden={tool !== 'code'}><CodePanel {locale} active={active && tool === 'code'} initialDraft={codeDraft?.draft ?? null} sessionKey={codeKey} editing={codeDraft !== null} onInsert={insert} onApply={applyCode} onClose={closeTool} /></div>
+	<div bind:this={mathPanelHost} hidden={tool !== 'matrix' && !(tool === 'equation' && mode === 'source')}>{#if mathPanelVisited}{#await import('../math/MathPanel.svelte') then { default: MathPanel }}<MathPanel kind={tool === 'matrix' ? 'matrix' : 'equation'} showSource={mode === 'source'} {locale} active={active && (tool === 'matrix' || tool === 'equation' && mode === 'source')} initialDraft={equation?.draft ?? (insertInline ? { latex: '', inline: true } : null)} sessionKey={equationKey} editing={equation !== null} onEquation={applyEquation} onInsert={insert} onClose={closeTool} />{/await}{/if}</div>
+	<div bind:this={tablePanelHost} hidden={tool !== 'table'}>{#if tablePanelVisited}{#await import('../tables/TablePanel.svelte') then { default: TablePanel }}<TablePanel {locale} active={active && tool === 'table'} locked={pendingPackage !== null} initialDraft={tableDraft} sessionKey={tableKey} editing={editingTable} onInsert={insertTable} onClose={closeTool} />{/await}{/if}</div>
+	<div bind:this={codePanelHost} hidden={tool !== 'code'}>{#if codePanelVisited}{#await import('../code/CodePanel.svelte') then { default: CodePanel }}<CodePanel {locale} active={active && tool === 'code'} initialDraft={codeDraft?.draft ?? null} sessionKey={codeKey} editing={codeDraft !== null} onInsert={insert} onApply={applyCode} onClose={closeTool} />{/await}{/if}</div>
 	{#if pendingPackage}<section class="package-preview" aria-labelledby="package-heading">
 		<h2 id="package-heading">{t('新增 Booktabs 套件', 'Add the Booktabs package')}</h2><p>{t('表格需要以下前言設定。確認後會與表格一起套用，可一次復原。', 'This table needs the preamble setting below. Confirming applies it together with the table, and one undo reverts both.')}</p>
 		<pre>{pendingPackage.plan.insert.trim()}</pre>

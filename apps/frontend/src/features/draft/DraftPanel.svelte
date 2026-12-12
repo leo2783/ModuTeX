@@ -8,6 +8,7 @@
 		DraftDocumentResult,
 		DraftError,
 		DraftParagraphRequest,
+		DraftResultWithPdf,
 		DraftSavePdfRequest
 	} from './types.ts';
 	import {
@@ -122,6 +123,16 @@
 		}
 	}
 
+	function resetDraftState() {
+		result = null;
+		pdfBytes = undefined;
+		hasAttempted = false;
+		failureDetails = null;
+		error = null;
+		busy = false;
+		stopping = false;
+	}
+
 	$effect(() => {
 		const currentActive = active;
 		const currentWs = workspaceId;
@@ -129,31 +140,16 @@
 
 		if (!currentActive) {
 			if (prevActive) {
-				const wsToStop = prevWorkspaceId ?? currentWs;
-				teardownWarmDaemon(wsToStop);
+				teardownWarmDaemon(prevWorkspaceId ?? currentWs);
 				busy = false;
 				stopping = false;
 			}
-		} else {
-			if (prevWorkspaceId !== null && prevWorkspaceId !== currentWs) {
-				teardownWarmDaemon(prevWorkspaceId);
-				result = null;
-				pdfBytes = undefined;
-				hasAttempted = false;
-				failureDetails = null;
-				error = null;
-				busy = false;
-				stopping = false;
-			} else if (prevDocumentId !== null && prevDocumentId !== currentDocId) {
-				teardownWarmDaemon(currentWs);
-				result = null;
-				pdfBytes = undefined;
-				hasAttempted = false;
-				failureDetails = null;
-				error = null;
-				busy = false;
-				stopping = false;
-			}
+		} else if (prevWorkspaceId !== null && prevWorkspaceId !== currentWs) {
+			teardownWarmDaemon(prevWorkspaceId);
+			resetDraftState();
+		} else if (prevDocumentId !== null && prevDocumentId !== currentDocId) {
+			teardownWarmDaemon(currentWs);
+			resetDraftState();
 		}
 
 		prevActive = currentActive;
@@ -162,68 +158,54 @@
 	});
 
 	onDestroy(() => {
-		const wsToStop = prevWorkspaceId ?? workspaceId;
-		teardownWarmDaemon(wsToStop);
+		teardownWarmDaemon(prevWorkspaceId ?? workspaceId);
 		busy = false;
 		stopping = false;
 	});
 
-	async function handleCompile() {
-		if (busy || stopping || !active || !document || !workspaceId || !entryPath) return;
-
+	async function ensureSavedForDraft(): Promise<boolean> {
 		if (dirty && onSave) {
 			const saved = await onSave();
 			if (!saved) {
 				error = t('請先儲存變更', 'Please save changes first');
-				return;
+				return false;
 			}
 		}
-
 		if (!revision) {
 			error = t('文件尚未儲存至工作區', 'Document is not saved in workspace');
-			return;
+			return false;
 		}
+		return true;
+	}
 
-		const requestDoc = document;
-		const requestVersion = document.version;
-		const requestRevision = revision;
-		const requestWorkspaceId = workspaceId;
-		const requestEntryPath = entryPath;
-
-		const request: DraftCompileRequest = {
-			workspaceId: requestWorkspaceId,
-			entryPath: requestEntryPath,
-			documentId: requestDoc.documentId,
-			documentVersion: requestVersion,
-			savedRevision: requestRevision
-		};
-
+	async function runDraftTypeset<TReq extends DraftCompileRequest>(
+		mode: 'full' | 'paragraph',
+		request: TReq,
+		execute: (req: TReq) => Promise<DraftResultWithPdf>,
+		fallbackFailureMessage: string
+	) {
 		const ticket = ++operationTicket;
 		busy = true;
 		failureDetails = null;
 		error = null;
-		currentMode = 'full';
+		currentMode = mode;
 
 		try {
-			const res = await compileDraft(request);
-
+			const res = await execute(request);
 			if (ticket !== operationTicket) return;
-
 			parseCompileIdentity(res.identity, request);
-
 			if (
 				!active ||
-				workspaceId !== requestWorkspaceId ||
-				entryPath !== requestEntryPath ||
+				workspaceId !== request.workspaceId ||
+				entryPath !== request.entryPath ||
 				!document ||
-				document.documentId !== requestDoc.documentId ||
-				document.version !== requestVersion ||
-				revision !== requestRevision ||
-			dirty
+				document.documentId !== request.documentId ||
+				document.version !== request.documentVersion ||
+				revision !== request.savedRevision ||
+				dirty
 			) {
 				return;
 			}
-
 			if (res.status === 'success') {
 				result = res;
 				pdfBytes = res.pdfBytes;
@@ -237,7 +219,7 @@
 						? t('排版已取消', 'Draft compilation cancelled')
 						: res.status === 'preempted'
 							? t('排版已被搶佔', 'Draft compilation preempted')
-							: t('Draft 排版失敗', 'Draft compilation failed'));
+							: fallbackFailureMessage);
 				const hasDetails = res.status === 'failure' && captureFailureDetails(res);
 				const normalized = normalizeDraftError(new Error(failureMessage));
 				error = presentDraftFailure(normalized.message || failureMessage, hasDetails);
@@ -250,27 +232,49 @@
 			error = presentDraftFailure(normalized.message);
 			onError?.(normalized);
 		} finally {
+			if (ticket === operationTicket) busy = false;
+		}
+	}
+
+	async function runDraftControl(action: () => Promise<unknown>, markStopping = false) {
+		const ticket = ++operationTicket;
+		if (markStopping) stopping = true;
+		busy = true;
+		try {
+			await action();
+		} catch (err) {
+			if (ticket !== operationTicket) return;
+			const normalized = normalizeDraftError(err);
+			error = normalized.message;
+			onError?.(normalized);
+		} finally {
 			if (ticket === operationTicket) {
+				if (markStopping) stopping = false;
 				busy = false;
 			}
 		}
 	}
 
+	async function handleCompile() {
+		if (busy || stopping || !active || !document || !workspaceId || !entryPath) return;
+		if (!(await ensureSavedForDraft()) || !revision) return;
+		await runDraftTypeset(
+			'full',
+			{
+				workspaceId,
+				entryPath,
+				documentId: document.documentId,
+				documentVersion: document.version,
+				savedRevision: revision
+			},
+			compileDraft,
+			t('Draft 排版失敗', 'Draft compilation failed')
+		);
+	}
+
 	async function handleParagraph() {
 		if (busy || stopping || !active || !document || !workspaceId || !entryPath) return;
-
-		if (dirty && onSave) {
-			const saved = await onSave();
-			if (!saved) {
-				error = t('請先儲存變更', 'Please save changes first');
-				return;
-			}
-		}
-
-		if (!revision) {
-			error = t('文件尚未儲存至工作區', 'Document is not saved in workspace');
-			return;
-		}
+		if (!(await ensureSavedForDraft()) || !revision) return;
 
 		let paragraphSelection: { readonly from: number; readonly to: number } | null;
 		try {
@@ -286,155 +290,55 @@
 			return;
 		}
 
-		const textContent = document.read();
 		let paragraph;
 		try {
-			paragraph = findEnclosingParagraph(textContent, paragraphSelection);
+			paragraph = findEnclosingParagraph(document.read(), paragraphSelection);
 		} catch {
 			error = t('段落過大（超過 1 MiB）', 'Paragraph too large (> 1 MiB)');
 			return;
 		}
-
 		if (!paragraph) {
 			error = t('未找到可排版的段落', 'No paragraph found to typeset');
 			return;
 		}
 
-		const requestDoc = document;
-		const requestVersion = document.version;
-		const requestRevision = revision;
-		const requestWorkspaceId = workspaceId;
-		const requestEntryPath = entryPath;
-
-		const request: DraftParagraphRequest = {
-			workspaceId: requestWorkspaceId,
-			entryPath: requestEntryPath,
-			documentId: requestDoc.documentId,
-			documentVersion: requestVersion,
-			savedRevision: requestRevision,
-			range: paragraph.range,
-			source: paragraph.source
-		};
-
-		const ticket = ++operationTicket;
-		busy = true;
-		failureDetails = null;
-		error = null;
-		currentMode = 'paragraph';
-
-		try {
-			const res = await typesetParagraph(request);
-
-			if (ticket !== operationTicket) return;
-
-			parseCompileIdentity(res.identity, request);
-
-			if (
-				!active ||
-				workspaceId !== requestWorkspaceId ||
-				entryPath !== requestEntryPath ||
-				!document ||
-				document.documentId !== requestDoc.documentId ||
-				document.version !== requestVersion ||
-				revision !== requestRevision ||
-			dirty
-			) {
-				return;
-			}
-
-			if (res.status === 'success') {
-				result = res;
-				pdfBytes = res.pdfBytes;
-				onResult?.(res, res.pdfBytes);
-			} else {
-				hasAttempted = true;
-				const failureMessage =
-					res.failure ||
-					res.diagnostics[0]?.message ||
-					(res.status === 'cancelled'
-						? t('排版已取消', 'Draft compilation cancelled')
-						: res.status === 'preempted'
-							? t('排版已被搶佔', 'Draft compilation preempted')
-							: t('段落排版失敗', 'Paragraph typesetting failed'));
-				const hasDetails = res.status === 'failure' && captureFailureDetails(res);
-				const normalized = normalizeDraftError(new Error(failureMessage));
-				error = presentDraftFailure(normalized.message || failureMessage, hasDetails);
-				onError?.(normalized);
-			}
-		} catch (err) {
-			if (ticket !== operationTicket) return;
-			hasAttempted = true;
-			const normalized = normalizeDraftError(err);
-			error = presentDraftFailure(normalized.message);
-			onError?.(normalized);
-		} finally {
-			if (ticket === operationTicket) {
-				busy = false;
-			}
-		}
+		await runDraftTypeset(
+			'paragraph',
+			{
+				workspaceId,
+				entryPath,
+				documentId: document.documentId,
+				documentVersion: document.version,
+				savedRevision: revision,
+				range: paragraph.range,
+				source: paragraph.source
+			},
+			typesetParagraph,
+			t('段落排版失敗', 'Paragraph typesetting failed')
+		);
 	}
 
 	async function handleStop() {
 		if (!workspaceId || stopping) return;
-		const ticket = ++operationTicket;
-		stopping = true;
-		busy = true;
-		try {
-			await stopDraft(workspaceId);
-		} catch (err) {
-			if (ticket !== operationTicket) return;
-			const normalized = normalizeDraftError(err);
-			error = normalized.message;
-			onError?.(normalized);
-		} finally {
-			if (ticket === operationTicket) {
-				stopping = false;
-				busy = false;
-			}
-		}
+		const target = workspaceId;
+		await runDraftControl(() => stopDraft(target), true);
 	}
 
 	async function handleTakeover() {
 		if (!workspaceId || busy || stopping) return;
-		const ticket = ++operationTicket;
-		busy = true;
-		try {
-			await takeoverDraft(workspaceId);
-		} catch (err) {
-			if (ticket !== operationTicket) return;
-			const normalized = normalizeDraftError(err);
-			error = normalized.message;
-			onError?.(normalized);
-		} finally {
-			if (ticket === operationTicket) {
-				busy = false;
-			}
-		}
+		const target = workspaceId;
+		await runDraftControl(() => takeoverDraft(target));
 	}
 
 	async function handleSavePdf() {
 		if (!workspaceId || !result || !entryPath || busy || stopping) return;
-		const pdfPath = entryPath.replace(/\.tex$/i, '') + '-draft.pdf';
 		const request: DraftSavePdfRequest = {
 			workspaceId,
 			runId: result.identity.runId,
-			path: pdfPath,
+			path: entryPath.replace(/\.tex$/i, '') + '-draft.pdf',
 			expectedRevision: null
 		};
-		const ticket = ++operationTicket;
-		busy = true;
-		try {
-			await saveDraftPdf(request);
-		} catch (err) {
-			if (ticket !== operationTicket) return;
-			const normalized = normalizeDraftError(err);
-			error = normalized.message;
-			onError?.(normalized);
-		} finally {
-			if (ticket === operationTicket) {
-				busy = false;
-			}
-		}
+		await runDraftControl(() => saveDraftPdf(request));
 	}
 </script>
 

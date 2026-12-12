@@ -1,127 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { createSvelteClientHarness, FRONTEND_ROOT, toPosixPath, type SvelteClientHarness } from '../helpers/svelte-client-harness.ts';
 import { DEFAULT_PREFERENCES, type Preferences } from '../../src/state/preferences.ts';
 import type { Language } from '../../src/i18n/text.ts';
 
-type DOMWindow = Window & typeof globalThis & { close(): void };
-
-const require = createRequire(import.meta.url);
-const { JSDOM } = require('jsdom') as {
-	JSDOM: new (html?: string, options?: { url?: string }) => { window: DOMWindow };
-};
-
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/');
-const settingsPath = fileURLToPath(new URL('../../src/pages/Settings.svelte', import.meta.url)).replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: DOMWindow } | null = null;
-let client: {
-	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
-	unmount: (instance: unknown, options?: { outro?: boolean }) => Promise<void>;
-	flushSync: (fn?: () => void) => void;
-	tick: () => Promise<void>;
-	SettingsHarness: unknown;
-} | null = null;
-
-const previousDescriptors = new Map<string, PropertyDescriptor | undefined>();
-
-function restoreGlobals(): void {
-	for (const [key, descriptor] of previousDescriptors) {
-		try {
-			if (descriptor === undefined) {
-				Reflect.deleteProperty(globalThis, key);
-			} else {
-				Object.defineProperty(globalThis, key, descriptor);
-			}
-		} catch {
-			// Continue restoring the remaining globals.
-		}
-	}
-	previousDescriptors.clear();
-}
-
-function cleanup(): void {
-	if (dom) {
-		try {
-			dom.window.close();
-		} catch {
-			// Ignore close errors.
-		}
-		dom = null;
-	}
-	restoreGlobals();
-	if (tempDir) {
-		fs.rmSync(tempDir, { recursive: true, force: true });
-		tempDir = null;
-	}
-	client = null;
-}
-
-function installBrowserGlobals(win: DOMWindow): void {
-	const explicitDomKeys = [
-		'window',
-		'document',
-		'navigator',
-		'location',
-		'Node',
-		'Element',
-		'HTMLElement',
-		'Document',
-		'DocumentFragment',
-		'Text',
-		'Comment',
-		'HTMLInputElement',
-		'HTMLSelectElement',
-		'HTMLOptionElement',
-		'HTMLButtonElement',
-		'HTMLDivElement',
-		'HTMLParagraphElement',
-		'HTMLHeadingElement',
-		'Event',
-		'EventTarget',
-		'KeyboardEvent',
-		'MouseEvent',
-		'MutationObserver'
-	] as const;
-
-	for (const key of explicitDomKeys) {
-		previousDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		if (key in win) {
-			const value = win[key as keyof DOMWindow];
-			Object.defineProperty(globalThis, key, {
-				value,
-				writable: true,
-				configurable: true
-			});
-		}
-	}
-}
+const settingsPath = toPosixPath(new URL('../../src/pages/Settings.svelte', import.meta.url));
+let harness: SvelteClientHarness<{ SettingsHarness: unknown }> | null = null;
 
 test.after(() => {
-	cleanup();
+	harness?.dispose();
+	harness = null;
 });
 
 test.before(
 	async () => {
-		const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-font-validation-client-'));
-		tempDir = buildDir;
-		const harnessFile = path.join(buildDir, 'SettingsHarness.svelte');
-		const entryFile = path.join(buildDir, 'entry.js');
-		const normalizedHarnessFile = harnessFile.replaceAll('\\', '/');
-
-		fs.writeFileSync(
-			harnessFile,
-			`<script lang="ts">
+		harness = await createSvelteClientHarness<{ SettingsHarness: unknown }>({
+			prefix: 'settings-font-validation-client-',
+			bundleName: 'settings-font-validation-client.mjs',
+			files: {
+				'SettingsHarness.svelte': `<script lang="ts">
 	import Settings from ${JSON.stringify(settingsPath)};
-	import type { Preferences } from ${JSON.stringify(frontendRoot + '/src/state/preferences.ts')};
-	import type { Language } from ${JSON.stringify(frontendRoot + '/src/i18n/text.ts')};
+	import type { Preferences } from ${JSON.stringify(FRONTEND_ROOT + '/src/state/preferences.ts')};
+	import type { Language } from ${JSON.stringify(FRONTEND_ROOT + '/src/i18n/text.ts')};
 
 	let {
 		initialPreferences,
@@ -165,46 +65,12 @@ test.before(
 	{onRestore}
 />
 `
-		);
-
-		fs.writeFileSync(
-			entryFile,
-			`import { mount, unmount, flushSync, tick } from 'svelte';
-import SettingsHarness from ${JSON.stringify(normalizedHarnessFile)};
+			},
+			entrySource: ({ filePath }) => `import { mount, unmount, flushSync, tick } from 'svelte';
+import SettingsHarness from ${JSON.stringify(filePath('SettingsHarness.svelte'))};
 export { mount, unmount, flushSync, tick, SettingsHarness };
 `
-		);
-
-		await build({
-			configFile: false,
-			root: frontendRoot,
-			plugins: [svelte({ emitCss: false })],
-			resolve: {
-				dedupe: ['svelte'],
-				conditions: ['browser', 'default']
-			},
-			build: {
-				write: true,
-				outDir: buildDir,
-				emptyOutDir: false,
-				lib: {
-					entry: entryFile,
-					formats: ['es'],
-					fileName: () => 'settings-font-validation-client.mjs'
-				},
-				sourcemap: false,
-				minify: false
-			},
-			logLevel: 'silent'
 		});
-
-		dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
-			url: 'https://modutex.test'
-		});
-		installBrowserGlobals(dom.window);
-
-		const bundleUrl = pathToFileURL(path.join(buildDir, 'settings-font-validation-client.mjs')).href;
-		client = (await import(bundleUrl)) as typeof client;
 	},
 	{ timeout: 120_000 }
 );
@@ -213,11 +79,10 @@ test(
 	'Settings font size validates empty/fractional/range input, updates via external preferences, and clears draft on restore even when default font is active',
 	{ timeout: 30_000 },
 	async () => {
-		assert.ok(dom, 'JSDOM environment must be initialized');
-		assert.ok(client, 'Vite-built Svelte client must be loaded');
-		const win = dom.window;
-		const api = client;
-		const container = win.document.getElementById('app');
+		assert.ok(harness, 'Vite-built Svelte client harness must be initialized');
+		const win = harness.dom.window;
+		const api = harness.client;
+		const container = harness.target;
 		assert.ok(container);
 
 		const committedChanges: Array<{ key: string; value: unknown }> = [];

@@ -69,6 +69,14 @@ extern "system" {
 pub(crate) fn query_raw_handle_metadata(
     raw: *mut std::ffi::c_void,
 ) -> io::Result<(FileIdentity, u32, u64)> {
+    let (identity, attributes, size, _) = query_raw_handle_metadata_with_mtime(raw)?;
+    Ok((identity, attributes, size))
+}
+
+#[cfg(windows)]
+pub(crate) fn query_raw_handle_metadata_with_mtime(
+    raw: *mut std::ffi::c_void,
+) -> io::Result<(FileIdentity, u32, u64, u64)> {
     use std::mem::zeroed;
 
     let mut information: ByHandleFileInformation = unsafe { zeroed() };
@@ -95,7 +103,9 @@ pub(crate) fn query_raw_handle_metadata(
     };
     let size =
         (u64::from(information._file_size_high) << 32) | u64::from(information._file_size_low);
-    Ok((identity, information.file_attributes, size))
+    let last_write_time = (u64::from(information._last_write_time._high_date_time) << 32)
+        | u64::from(information._last_write_time._low_date_time);
+    Ok((identity, information.file_attributes, size, last_write_time))
 }
 
 #[cfg(windows)]

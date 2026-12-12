@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { boundedWait, createTablePanelHarness, type DOMWindow, type SvelteClientHarness } from '../helpers/svelte-client-harness.ts';
 import { ColumnDrag, resizeColumns } from '../../src/features/tables/column-resize.ts';
 import { createTable, parseTable, tableSource, type TableDraft } from '../../src/features/tables/source.ts';
 
-type BrowserWindow = Window & typeof globalThis & { close(): void };
+type BrowserWindow = DOMWindow;
 type Locale = 'zh-Hant' | 'en';
 type ClientModule = {
 	mount: (component: unknown, options: { target: HTMLElement; props: Record<string, unknown> }) => unknown;
@@ -32,190 +26,34 @@ type HarnessProps = {
 type HarnessController = { setProps: (next: Partial<HarnessProps>) => void };
 type CaptureProbe = { captured: Set<number>; setCalls: number[]; releases: number[] };
 
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
-	JSDOM: new (html: string, options?: { url?: string; pretendToBeVisual?: boolean }) => {
-		window: BrowserWindow;
-	};
-};
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-const tablePanelPath = fileURLToPath(new URL('../../src/features/tables/TablePanel.svelte', import.meta.url)).replaceAll('\\', '/');
-const sourcePath = fileURLToPath(new URL('../../src/features/tables/source.ts', import.meta.url)).replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: BrowserWindow } | null = null;
+let harness: SvelteClientHarness<{ TablePanelHarness: unknown }> | null = null;
+let dom: { window: DOMWindow } | null = null;
 let client: ClientModule | null = null;
-const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
 const captureProbes = new WeakMap<HTMLButtonElement, CaptureProbe>();
-
-async function boundedWait<T>(label: string, promise: Promise<T>, timeoutMs = 5_000): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_resolve, reject) => {
-		timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-	});
-	try {
-		return await Promise.race([promise, timeout]);
-	} catch (error) {
-		// Drain the real build/import before restoring globals or removing its files.
-		try { await promise; } catch {}
-		throw error;
-	} finally {
-		if (timer !== undefined) clearTimeout(timer);
-	}
-}
-
-function installBrowserGlobals(win: BrowserWindow): void {
-	const keys = [
-		'window', 'document', 'navigator', 'location', 'MutationObserver', 'Node', 'Element', 'HTMLElement',
-		'HTMLButtonElement', 'HTMLInputElement', 'HTMLMediaElement', 'HTMLSelectElement', 'HTMLTableElement', 'Text', 'Comment',
-		'Document', 'DocumentFragment', 'EventTarget', 'Event', 'CustomEvent', 'MouseEvent', 'KeyboardEvent',
-		'FocusEvent', 'HTMLDivElement', 'HTMLFieldSetElement', 'HTMLHeadingElement', 'HTMLLabelElement',
-		'HTMLOptionElement', 'HTMLParagraphElement', 'HTMLTableSectionElement', 'HTMLTableRowElement',
-		'HTMLTableCellElement', 'HTMLTableColElement', 'getComputedStyle', 'requestAnimationFrame',
-		'cancelAnimationFrame'
-	];
-	const values = win as unknown as Record<string, unknown>;
-	for (const key of keys) {
-		previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-		const value = key === 'getComputedStyle' ? win.getComputedStyle.bind(win) : values[key];
-		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-	}
-}
-
-function restoreBrowserGlobals(): void {
-	for (const [key, descriptor] of previousGlobals) {
-		try {
-			if (descriptor === undefined) Reflect.deleteProperty(globalThis, key);
-			else Object.defineProperty(globalThis, key, descriptor);
-		} catch {
-			// Restore the remaining globals even if a host property cannot be changed.
-		}
-	}
-	previousGlobals.clear();
-}
 
 test.before(
 	async () => {
-		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'table-session-race-'));
-		tempDir = directory;
-		dom = new JSDOM('<!doctype html><html><body></body></html>', {
-			url: 'https://modutex.test',
-			pretendToBeVisual: true
-		});
-		installBrowserGlobals(dom.window);
-
-		const harnessFile = path.join(directory, 'TablePanelHarness.svelte');
-		const entryFile = path.join(directory, 'entry.js');
-		const normalizedHarnessFile = harnessFile.replaceAll('\\', '/');
-		fs.writeFileSync(
-			harnessFile,
-			`<script lang="ts">
-	import TablePanel from ${JSON.stringify(tablePanelPath)};
-	import type { TableDraft } from ${JSON.stringify(sourcePath)};
-	type Locale = 'zh-Hant' | 'en';
-	type PanelProps = {
-		active: boolean;
-		locked?: boolean;
-		initialDraft?: TableDraft | null;
-		sessionKey?: string;
-		editing?: boolean;
-		locale?: Locale;
-		onInsert: (source: string, booktabs?: boolean) => void;
-		onClose: () => void;
-	};
-	type PanelController = { setProps: (next: Partial<PanelProps>) => void };
-	let {
-		active: initialActive = true,
-		locked: initialLocked = false,
-		initialDraft: initialTableDraft = null,
-		sessionKey: initialSessionKey = 'insert',
-		editing: initialEditing = false,
-		locale: initialLocale = 'zh-Hant',
-		onInsert,
-		onClose,
-		onController
-	} = $props<PanelProps & { onController: (controller: PanelController) => void }>();
-	let active = $state(initialActive);
-	let locked = $state(initialLocked);
-	let initialDraft = $state<TableDraft | null>(initialTableDraft);
-	let sessionKey = $state(initialSessionKey);
-	let editing = $state(initialEditing);
-	let locale = $state<Locale>(initialLocale);
-	let insertHandler = $state(onInsert);
-	let closeHandler = $state(onClose);
-	onController({
-		setProps(next) {
-			if (next.active !== undefined) active = next.active;
-			if (next.locked !== undefined) locked = next.locked;
-			if ('initialDraft' in next) initialDraft = next.initialDraft ?? null;
-			if (next.sessionKey !== undefined) sessionKey = next.sessionKey;
-			if (next.editing !== undefined) editing = next.editing;
-			if (next.locale !== undefined) locale = next.locale;
-			if (next.onInsert !== undefined) insertHandler = next.onInsert;
-			if (next.onClose !== undefined) closeHandler = next.onClose;
-		}
-	});
-	</script>
-
-	<TablePanel
-		{active}
-		{locked}
-		{initialDraft}
-		{sessionKey}
-		{editing}
-		{locale}
-		onInsert={insertHandler}
-		onClose={closeHandler}
-	/>
-`
-		);
-		fs.writeFileSync(
-			entryFile,
-			[
-				`import { mount, unmount, flushSync, tick } from 'svelte';`,
-				`import TablePanelHarness from ${JSON.stringify(normalizedHarnessFile)};`,
-				'export { mount, unmount, flushSync, tick, TablePanelHarness };'
-			].join('\n')
-		);
-
-		const bundleFile = path.join(directory, 'table-panel-client.mjs');
-		await boundedWait(
-			'Vite TablePanel client build',
-			build({
-				root: frontendRoot,
-				configFile: false,
-				plugins: [svelte({ emitCss: false })],
-				build: {
-					write: true,
-					outDir: directory,
-					emptyOutDir: false,
-					lib: {
-						entry: entryFile,
-						formats: ['es'],
-						fileName: () => 'table-panel-client.mjs'
-					},
-					rollupOptions: { external: [] }
-				},
-				resolve: { dedupe: ['svelte'], conditions: ['browser', 'default'] },
-				logLevel: 'silent'
+		harness = (await boundedWait(
+			'Vite TablePanel client harness',
+			createTablePanelHarness({
+				prefix: 'table-session-race-',
+				bundleName: 'table-panel-client.mjs',
+				html: '<!doctype html><html><body></body></html>',
+				pretendToBeVisual: true
 			}),
 			120_000
-		);
-		if (!fs.existsSync(bundleFile)) throw new Error('Vite build did not emit the TablePanel client bundle');
-		client = (await boundedWait('Vite TablePanel client import', import(pathToFileURL(bundleFile).href), 30_000)) as ClientModule;
+		)) as SvelteClientHarness<{ TablePanelHarness: unknown }>;
+		dom = harness.dom;
+		client = harness.client;
 	},
 	{ timeout: 120_000 }
 );
 
-after(async () => {
-	restoreBrowserGlobals();
-	try {
-		dom?.window.close();
-	} finally {
-		dom = null;
-		if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
-		tempDir = null;
-		client = null;
-	}
+after(() => {
+	harness?.dispose();
+	harness = null;
+	dom = null;
+	client = null;
 });
 
 async function createHarness(props: HarnessProps) {

@@ -1,177 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-import path from 'node:path';
-import { build } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
 import {
+	createPdfViewHarness,
 	deferred,
 	observePageRenders,
 	observePdfLoadingTasks,
 	pdfDocument,
-	setupPdfJsdomEnvironment,
 	threePages,
 	within,
-	type DOMWindow,
 	type LoadingTaskRecord,
-	type PageRenderRecord,
-	type PublicLoadingTask
+	type MountedPdfView,
+	type PageRenderRecord
 } from '../helpers/pdf-jsdom-harness.ts';
 
-type MountedPdfView = {
-	setActive(value: boolean): void;
-};
-
-type PdfViewHarnessApi = {
-	mount: (
-		component: unknown,
-		options: { target: HTMLElement; props: Record<string, unknown> }
-	) => MountedPdfView;
-	unmount: (instance: unknown) => Promise<void>;
-	flushSync: (fn?: () => void) => void;
-	tick: () => Promise<void>;
-	PdfViewHarness: unknown;
-	createProbeTask(bytes: Uint8Array): PublicLoadingTask;
-};
-
-const frontendRoot = fileURLToPath(new URL('../../', import.meta.url));
-const pdfViewPath = fileURLToPath(new URL('../../src/features/pdf/PdfView.svelte', import.meta.url))
-	.replaceAll('\\', '/');
-
-let tempDir: string | null = null;
-let dom: { window: DOMWindow } | null = null;
-let restoreJsdom: (() => void) | null = null;
-
-test.after(() => {
-	try {
-		restoreJsdom?.();
-	} finally {
-		dom = null;
-		restoreJsdom = null;
-		if (tempDir) {
-			fs.rmSync(tempDir, { recursive: true, force: true });
-			tempDir = null;
-		}
-	}
+const harness = await createPdfViewHarness({
+	prefix: '.pdf-client-race-',
+	url: 'https://pdf-view-race.test',
+	probeRenderPrototype: true
 });
-
-async function waitUntil(
-	predicate: () => boolean,
-	description: string,
-	timeoutMs = 15_000
-): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	while (!predicate()) {
-		api.flushSync();
-		if (predicate()) return;
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) throw new Error(`Timed out waiting for ${description}`);
-		await new Promise<void>((resolve) => setTimeout(resolve, Math.min(10, remaining)));
-	}
-}
-
-const buildDir = fs.mkdtempSync(path.join(frontendRoot, '.pdf-client-race-'));
-tempDir = buildDir;
-const harnessPath = path.join(buildDir, 'PdfViewHarness.svelte');
-const entryFile = path.join(buildDir, 'entry.js');
-const harnessImportPath = harnessPath.replaceAll('\\', '/');
-
-fs.writeFileSync(
-	harnessPath,
-	`<script lang="ts">
-	import PdfView from '${pdfViewPath}';
-
-	let { bytes, active: initiallyActive = true, onError, onPageCount } = $props<{
-		bytes: Uint8Array;
-		active?: boolean;
-		onError: (message: string) => void;
-		onPageCount: (count: number) => void;
-	}>();
-	let active = $state(initiallyActive);
-
-	export function setActive(value: boolean) {
-		active = value;
-	}
-</script>
-
-<PdfView {bytes} {active} locale="en" {onError} {onPageCount} />
-`
-);
-
-fs.writeFileSync(
-	entryFile,
-	`import { mount, unmount, flushSync, tick } from 'svelte';
-import PdfViewHarness from '${harnessImportPath}';
-import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-
-export { mount, unmount, flushSync, tick, PdfViewHarness };
-
-export function createProbeTask(bytes) {
-	GlobalWorkerOptions.workerSrc = workerUrl;
-	return getDocument({
-		data: new Uint8Array(bytes),
-		enableXfa: false,
-		stopAtErrors: true,
-		disableAutoFetch: true,
-		disableStream: true,
-		useSystemFonts: true,
-		maxImageSize: 16777216
-	});
-}
-`
-);
-
-await build({
-	configFile: false,
-	root: frontendRoot,
-	plugins: [svelte()],
-	resolve: {
-		conditions: ['browser', 'default']
-	},
-	build: {
-		write: true,
-		outDir: buildDir,
-		emptyOutDir: false,
-		assetsInlineLimit: 16_777_216,
-		lib: {
-			entry: entryFile,
-			formats: ['es'],
-			fileName: () => 'pdf-view-client.mjs'
-		},
-		sourcemap: false,
-		minify: false
-	},
-	logLevel: 'silent'
-});
-
-const env = setupPdfJsdomEnvironment('https://pdf-view-race.test');
-dom = env.dom;
-restoreJsdom = env.restore;
-const win = env.win;
-const canvasBridge = env.canvasBridge;
-
-const bundleUrl = pathToFileURL(path.join(buildDir, 'pdf-view-client.mjs')).href;
-// Load PDF.js's installed legacy compatibility layer for Node's typed-array
-// codecs; the component and probe still use the real bundled PDF.js client.
-await import('pdfjs-dist/legacy/build/pdf.mjs');
-const api = (await import(bundleUrl)) as PdfViewHarnessApi;
-
-const probe = api.createProbeTask(threePages());
-const taskPrototype = Object.getPrototypeOf(probe) as object;
-let renderPrototype: object | null = null;
-try {
-	const probeDocument = await within(probe.promise, 'the real PDF.js probe document to load') as {
-		getPage(pageNumber: number): Promise<{ cleanup(): unknown }>;
-	};
-	const probePage = await within(probeDocument.getPage(1), 'a real PDF.js page proxy');
-	renderPrototype = Object.getPrototypeOf(probePage) as object;
-	probePage.cleanup();
-} finally {
-	await within(probe.destroy(), 'the real PDF.js probe task to be destroyed');
-}
-assert.ok(renderPrototype, 'a real PDF.js page proxy must expose its render prototype');
+test.after(() => harness.dispose());
+const { dom, win, canvasBridge, api, taskPrototype, waitUntil } = harness;
+const renderPrototype = harness.renderPrototype!;
 
 function createTarget(): HTMLDivElement {
 	assert.ok(dom);
