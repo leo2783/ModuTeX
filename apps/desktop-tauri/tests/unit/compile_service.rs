@@ -1229,6 +1229,35 @@ fn custom_executable_resolution_rejects_relative_paths_and_scripts() {
 }
 
 #[test]
+fn retiring_a_run_evicts_previous_results_and_rejects_late_cache_writes() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    for reason in [CANCEL_OWNER_REVOKED, CANCEL_WORKSPACE_CLOSED, CANCEL_SERVICE_DROPPED] {
+        let (dir, filesystem, ws) = setup_compile_fixture("retire", "saved");
+        let executor = Arc::new(MockProcessExecutor::new(|_, _| unreachable!()));
+        let service = new_test_service(Arc::clone(&filesystem), dir.path(), executor);
+        let (control, _, _) = register_test_run(&service, &filesystem, &ws, "retire-1", PHASE_RUNNING);
+        let inner = &service.inner;
+        let write = || inner.cache_if_active(&control, [7; 32], CachedCompileArtifact {
+            pdf: valid_pdf_bytes(), log: String::new(), diagnostics: vec![], synctex: None,
+        });
+        let present = || lock_recover(&inner.artifact_cache).get(&[7; 32]).is_some();
+        write();
+        assert!(present());
+        match reason {
+            CANCEL_OWNER_REVOKED => assert_eq!(service.revoke_owner(&ws.owner), 1),
+            CANCEL_WORKSPACE_CLOSED => assert_eq!(service.close_workspace(&ws.owner, &ws.workspace_id), 1),
+            _ => inner.shutdown(),
+        }
+        assert_eq!(control.cancel_reason.load(Ordering::Acquire), reason);
+        assert!(!present());
+        write();
+        assert!(!present());
+        assert!(inner.recover_after_panic(&control));
+        assert!(!filesystem.has_undrained_cleanup(&ws.workspace_id));
+    }
+}
+
+#[test]
 fn compile_cache_reuses_identical_inputs_and_invalidates_on_any_dependency_change() {
     let _guard = TEST_LOCK.lock().unwrap();
     let (dir, filesystem, mut fixture) = setup_compile_fixture(
@@ -1251,113 +1280,68 @@ fn compile_cache_reuses_identical_inputs_and_invalidates_on_any_dependency_chang
     }));
     let service = new_test_service(Arc::clone(&filesystem), dir.path(), executor);
 
-    let id1 = service.start(&fixture.owner, fixture.request(1)).unwrap();
-    let d1 = service
-        .wait_result_with_artifacts(&fixture.owner, &id1, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    let CompileResult::Success { pdf: pdf1, .. } = d1.result else {
-        panic!("expected first compile success");
+    let version_counter = std::cell::Cell::new(0u64);
+    let compile = |ws: &WorkspaceFixture, overlay: CompileOverlay, hit: bool| {
+        let version = version_counter.get() + 1;
+        version_counter.set(version);
+        let before = invocations.load(Ordering::Acquire);
+        let id = service.start_with_overlay(&ws.owner, ws.request(version), overlay).unwrap();
+        let delivery = service.wait_result_with_artifacts(&ws.owner, &id, Duration::from_secs(5))
+            .unwrap().expect("compile delivery");
+        let CompileResult::Success { pdf, identity, .. } = delivery.result else {
+            panic!("compile {version} failed");
+        };
+        assert_eq!(identity, id);
+        assert_eq!(invocations.load(Ordering::Acquire), before + usize::from(!hit), "run {version}");
+        let timings = service.last_timings().unwrap();
+        assert_eq!(timings.cache_hit, hit, "run {version}");
+        if hit {
+            assert_eq!((timings.stage_us, timings.engine_us, timings.artifacts_us), (0, 0, 0));
+        }
+        (pdf, delivery.synctex.expect("SyncTeX"))
     };
-    assert!(d1.synctex.is_some());
-    assert_eq!(invocations.load(Ordering::Acquire), 1);
-    let t1 = service.last_timings().unwrap();
-    assert!(!t1.cache_hit);
 
-    let id2 = service.start(&fixture.owner, fixture.request(2)).unwrap();
-    let d2 = service
-        .wait_result_with_artifacts(&fixture.owner, &id2, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    let CompileResult::Success { pdf: pdf2, .. } = d2.result else {
-        panic!("expected cached compile success");
-    };
-    assert_eq!(pdf2, pdf1);
-    assert_eq!(d2.synctex, d1.synctex);
-    assert_eq!(invocations.load(Ordering::Acquire), 1);
-    let t2 = service.last_timings().unwrap();
-    assert!(t2.cache_hit);
-    assert_eq!(t2.stage_us, 0);
-    assert_eq!(t2.engine_us, 0);
-    assert_eq!(t2.artifacts_us, 0);
-
-    let mut expected_runs = 1usize;
-    let mutations: [(&str, Box<dyn Fn()>); 4] = [
-        (
-            "image",
-            Box::new({
-                let root = fixture.root.clone();
-                move || fs::write(root.join("assets/logo.png"), b"\x89PNG\r\n\x1a\nBBB").unwrap()
-            }),
-        ),
-        (
-            "font",
-            Box::new({
-                let root = fixture.root.clone();
-                move || fs::write(root.join("assets/custom.ttf"), b"OTTOFONT2").unwrap()
-            }),
-        ),
-        (
-            "bibliography",
-            Box::new({
-                let root = fixture.root.clone();
-                move || fs::write(root.join("refs.bib"), b"@article{k,title={B}}\n").unwrap()
-            }),
-        ),
-        (
-            "directory",
-            Box::new({
-                let root = fixture.root.clone();
-                move || fs::create_dir_all(root.join("empty-dir")).unwrap()
-            }),
-        ),
-    ];
-    for (index, (label, mutate)) in mutations.into_iter().enumerate() {
-        mutate();
-        expected_runs += 1;
-        let id = service
-            .start(&fixture.owner, fixture.request(10 + index as u64))
-            .unwrap();
-        let delivery = service
-            .wait_result_with_artifacts(&fixture.owner, &id, Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!(delivery.result, CompileResult::Success { .. }),
-            "mutation {label} should succeed"
-        );
-        assert_eq!(
-            invocations.load(Ordering::Acquire),
-            expected_runs,
-            "mutation {label} must invalidate compile cache"
-        );
-        assert!(!service.last_timings().unwrap().cache_hit);
+    let first = compile(&fixture, CompileOverlay::default(), false);
+    assert_eq!(first, compile(&fixture, CompileOverlay::default(), true));
+    for (name, bytes) in [
+        ("assets/logo.png", b"\x89PNG\r\n\x1a\nBBB".as_slice()),
+        ("assets/custom.ttf", b"OTTOFONT2"),
+        ("refs.bib", b"@article{k,title={B}}\n"),
+    ] {
+        fs::write(fixture.root.join(name), bytes).unwrap();
+        compile(&fixture, CompileOverlay::default(), false);
+    }
+    fs::create_dir_all(fixture.root.join("empty-dir")).unwrap();
+    compile(&fixture, CompileOverlay::default(), false);
+    for primitive in [r"\time", r"\pdfcreationdate"] {
+        fs::write(fixture.root.join("main.tex"), format!("\\documentclass{{article}}\n\\begin{{document}}\n{primitive}\n\\end{{document}}\n")).unwrap();
+        fixture.refresh_revision(&filesystem);
+        for _ in 0..2 {
+            compile(&fixture, CompileOverlay::default(), false);
+        }
     }
 
-    for (index, primitive) in ["\\time", "\\pdfcreationdate"].into_iter().enumerate() {
-        let source = format!(
-            "\\documentclass{{article}}\n\\begin{{document}}\n{primitive}\n\\end{{document}}\n"
-        );
-        fs::write(fixture.root.join("main.tex"), &source).unwrap();
-        fixture.refresh_revision(&filesystem);
-        for repeat in 0..2 {
-            expected_runs += 1;
-            let id = service
-                .start(
-                    &fixture.owner,
-                    fixture.request(30 + (index * 2 + repeat) as u64),
-                )
-                .unwrap();
-            let delivery = service
-                .wait_result_with_artifacts(&fixture.owner, &id, Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            assert!(matches!(delivery.result, CompileResult::Success { .. }));
-            assert_eq!(
-                invocations.load(Ordering::Acquire),
-                expected_runs,
-                "primitive {primitive} repeat {repeat} must not hit cache"
-            );
-        }
+    // Two roots under one owner with every disk file replaced by identical overlays.
+    // No file ID or saved revision can accidentally distinguish their cache keys.
+    let same_owner = |name: &str| add_workspace(&filesystem, &dir.path().join(name), "compile-cache-owner", "saved");
+    let a = same_owner("a");
+    let b = same_owner("b");
+    assert_ne!(a.workspace_id, b.workspace_id);
+    for (ws, child, hit) in [
+        (&a, "one", false), (&a, "one", true), (&b, "one", false), (&b, "one", true),
+        (&a, "two", false), (&a, "one", true), (&a, r"\time", false), (&a, r"\time", false),
+    ] {
+        let overlay = CompileOverlay {
+            entry: Some(CompileOverlayEntry {
+                document_id: ws.document_id.clone(),
+                document_version: DocumentVersion::new(version_counter.get() + 1).unwrap(),
+                bytes: br"\input{sections/child.tex}\input{extra}".to_vec(),
+            }),
+            files: vec![
+                CompileOverlayFile { path: RelativePath::parse("sections/child.tex").unwrap(), bytes: b"nested".to_vec() },
+                CompileOverlayFile { path: RelativePath::parse("extra").unwrap(), bytes: child.as_bytes().to_vec() },
+            ],
+        };
+        compile(ws, overlay, hit);
     }
 }

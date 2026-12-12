@@ -1069,6 +1069,7 @@ impl CompileServiceInner {
         timings.overlay_and_hash_us = overlay_started.elapsed().as_micros() as u64;
 
         let process = if let Some(cached_artifact) = cached {
+            let cached_artifact = Arc::unwrap_or_clone(cached_artifact);
             timings.cache_hit = true;
             *lock_recover(&control.synctex_result) = cached_artifact.synctex;
             CompileResult::Success {
@@ -1212,18 +1213,13 @@ impl CompileServiceInner {
                     },
                 ) = (cache_key, &result)
                 {
-                    let synctex = lock_recover(&control.synctex_result).clone();
-                    lock_recover(&self.artifact_cache).insert(
-                        key,
-                        control.owner.clone(),
-                        control.identity.workspace_id.clone(),
-                        CachedCompileArtifact {
-                            pdf: pdf.clone(),
-                            log: log.clone(),
-                            diagnostics: diagnostics.clone(),
-                            synctex,
-                        },
-                    );
+                    let artifact = CachedCompileArtifact {
+                        pdf: pdf.clone(),
+                        log: log.clone(),
+                        diagnostics: diagnostics.clone(),
+                        synctex: lock_recover(&control.synctex_result).clone(),
+                    };
+                    self.cache_if_active(control, key, artifact);
                 }
             }
         }
@@ -1493,7 +1489,7 @@ impl CompileServiceInner {
                     read_compile_synctex(
                         path,
                         &layout.input,
-                        snapshot.files.iter().map(|file| &file.path),
+                        snapshot.files.iter().map(|file| file.path),
                         &control.request.entry_path,
                     )
                 });
@@ -1856,80 +1852,58 @@ impl CompileServiceInner {
         }))
     }
 
-    fn revoke_owner(&self, owner: &OwnerId) -> usize {
-        lock_recover(&self.artifact_cache).evict_owner(owner);
-        let mut state = self.lock_state();
-        state.revoked_owners.insert(owner.clone());
-        state.latest.retain(|scope, _| &scope.owner != owner);
-        let mut removed_ready = Vec::new();
+    fn cache_if_active(&self, control: &RunControl, key: [u8; 32], artifact: CachedCompileArtifact) {
+        let mut cache = lock_recover(&self.artifact_cache);
+        if !control.cancellation_token.is_cancelled() {
+            cache.insert(key, control.owner.clone(), control.identity.workspace_id.clone(), artifact);
+        }
+    }
+
+    fn retire_runs(
+        &self,
+        mut state: MutexGuard<'_, ServiceState>,
+        reason: u8,
+        matches: impl Fn(&OwnerId, &WorkspaceId) -> bool,
+    ) -> usize {
+        state.latest.retain(|scope, _| !matches(&scope.owner, &scope.workspace_id));
         let mut affected = 0;
-        for (run_id, control) in &state.runs {
-            if &control.owner != owner {
-                continue;
+        state.runs.retain(|_, control| {
+            if !matches(&control.owner, &control.identity.workspace_id) {
+                return true;
             }
             affected += 1;
-            control.suppress_and_cancel(CANCEL_OWNER_REVOKED);
-            if control.phase.load(Ordering::Acquire) == PHASE_READY {
-                control.phase.store(PHASE_CONSUMED, Ordering::Release);
-                removed_ready.push(run_id.clone());
+            control.suppress_and_cancel(reason);
+            if control.phase.load(Ordering::Acquire) != PHASE_READY {
+                return true;
             }
-        }
-        for run_id in removed_ready {
-            state.runs.remove(&run_id);
-        }
+            control.phase.store(PHASE_CONSUMED, Ordering::Release);
+            false
+        });
+        // Cancel before eviction. A writer taking the cache lock later observes cancellation.
+        drop(state);
+        lock_recover(&self.artifact_cache).evict(matches);
         self.changed.notify_all();
         affected
+    }
+
+    fn revoke_owner(&self, owner: &OwnerId) -> usize {
+        let mut state = self.lock_state();
+        state.revoked_owners.insert(owner.clone());
+        self.retire_runs(state, CANCEL_OWNER_REVOKED, |id, _| id == owner)
     }
 
     fn close_workspace(&self, owner: &OwnerId, workspace_id: &WorkspaceId) -> usize {
-        lock_recover(&self.artifact_cache).evict_workspace(owner, workspace_id);
         let mut state = self.lock_state();
-        state
-            .closed_workspaces
-            .insert((owner.clone(), workspace_id.clone()));
-        state
-            .latest
-            .retain(|scope, _| &scope.owner != owner || &scope.workspace_id != workspace_id);
-        let mut removed_ready = Vec::new();
-        let mut affected = 0;
-        for (run_id, control) in &state.runs {
-            if &control.owner != owner || &control.identity.workspace_id != workspace_id {
-                continue;
-            }
-            affected += 1;
-            control.suppress_and_cancel(CANCEL_WORKSPACE_CLOSED);
-            if control.phase.load(Ordering::Acquire) == PHASE_READY {
-                control.phase.store(PHASE_CONSUMED, Ordering::Release);
-                removed_ready.push(run_id.clone());
-            }
-        }
-        for run_id in removed_ready {
-            state.runs.remove(&run_id);
-        }
-        self.changed.notify_all();
-        affected
+        state.closed_workspaces.insert((owner.clone(), workspace_id.clone()));
+        self.retire_runs(state, CANCEL_WORKSPACE_CLOSED, |id, ws| id == owner && ws == workspace_id)
     }
 
     fn shutdown(&self) {
-        lock_recover(&self.artifact_cache).clear();
         let mut state = self.lock_state();
-        if state.shutdown {
-            return;
+        if !state.shutdown {
+            state.shutdown = true;
+            self.retire_runs(state, CANCEL_SERVICE_DROPPED, |_, _| true);
         }
-        state.shutdown = true;
-        state.latest.clear();
-        let mut removed_ready = Vec::new();
-        for (run_id, control) in &state.runs {
-            control.suppress_and_cancel(CANCEL_SERVICE_DROPPED);
-            if control.phase.load(Ordering::Acquire) == PHASE_READY {
-                control.phase.store(PHASE_CONSUMED, Ordering::Release);
-                removed_ready.push(run_id.clone());
-            }
-        }
-        for run_id in removed_ready {
-            state.runs.remove(&run_id);
-        }
-        self.changed.notify_all();
     }
 
     fn recover_after_panic(&self, control: &Arc<RunControl>) -> bool {

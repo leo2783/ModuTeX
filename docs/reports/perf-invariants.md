@@ -82,12 +82,17 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 內容定址編譯產物快取與失效邊界
 
-設編譯輸入元組 $K=(\text{owner},\text{engine},\text{entry},\text{exe}_{\text{path,len,mtime}},\text{profile},\text{args},\text{env},\text{search\_paths},\text{entries},\text{files},\text{date}?)$。快取鍵 $h(K)$ 以長度前綴與域分離 SHA-256 計算，對任兩組不相等的輸入（包含任一 `.tex`/`.bib`/`.sty`/`.cls`/字型/圖片位元組、覆蓋層、編譯器二進位修改時間或目錄結構變更）在抗碰撞假設下必得不同鍵值。快取上限為 8 筆與 64 MiB，每次插入前驅逐最久未使用項，且在 `revoke_owner`、`close_workspace`、`shutdown` 時即時清除對應項目。命中快取仍強制執行 `validate_compile_snapshot_excluding` 與 `commit_compile_outputs`，不跳過任何安全或輸出契約。
+快取鍵包含擁有者、工作區、引擎、入口、本地日期、執行檔路徑與長度及修改時間、設定檔參數、環境、搜尋路徑、目錄清單和有效檔案。變長欄位有長度前綴，分支有標記，檔案依相對路徑排序。磁碟檔案使用讀取時對身分、長度和內容計算的版本摘要，覆蓋檔案則直接雜湊內容。兩者標記不同，故即使覆蓋文字恰為磁碟版本字串，也不能混用。假設未發生 SHA-256 碰撞，任一已編碼欄位變更即失效。命中後仍驗證磁碟快照，並依設定寫出產物。
 
-**反例與 fail-closed 邊界**：
-1. **非決定性 TeX 原語**：輸入含 `\time`、`\pdfcreationdate`、`\pdffilemoddate`、`\pdfrandomseed`、`\pdfuniformdeviate`、`\pdfnormaldeviate`、`\uniformdeviate`、`\normaldeviate`、`\randomseed` 或 `\write18` 時，相同輸入在不同時間執行會產生不同 PDF；系統直接回傳 `None` 停用快取。
-2. **跨日編譯**：輸入含 `\today`、`\year`、`\month`、`\day`（含 `document-date.ts` 自動日期巨集）時，隔日輸出不同；系統透過 `GetLocalTime` 將本地 `(year, month, day)` 納入雜湊鍵，同日可重用、跨日自動失效。
-3. **自訂設定檔與有狀態測試模擬器**：`CompileProfile::Custom` 與預設 `MockProcessExecutor` 無法靜態保證純函數性，一律 fail-closed 不進快取。[快取實作與單元屬性測試](../../apps/desktop-tauri/src/services/compile_service/cache.rs) · [依賴失效整合測試](../../apps/desktop-tauri/tests/unit/compile_service.rs)
+**隔離反例**　同一視窗的兩個工作區，所有檔案均由相同內容覆蓋時，擁有者、檔名和內容完全相同。舊鍵會讓第二個工作區命中第一個工作區的結果。新版在雜湊前加入工作區 ID。[回歸測試](../../apps/desktop-tauri/tests/unit/compile_service.rs) 交替切換兩個工作區、修改單一覆蓋檔案再還原，逐次檢查引擎執行次數、回傳身分與快取命中狀態。
+
+**撤銷順序**　先驅逐再取消時，背景工作可在兩者之間重新寫入。新版先取消，再取得快取鎖驅逐。背景工作必須在同一把鎖內檢查取消狀態。若先寫入，後續驅逐會刪除該項。若驅逐先完成，後續寫入會看見取消而跳過。此論證涵蓋已登記的執行工作，適用於關閉工作區、撤銷擁有者及服務結束。[生命週期](../../apps/desktop-tauri/src/services/compile_service.rs)
+
+**容量**　單項超過 64 MiB 直接略過。其餘先移除同鍵舊項，再從最久未使用端驅逐，直到項目數小於 8 且剩餘容量足夠。插入後兩項上限同時成立。計費涵蓋 PDF、日誌、SyncTeX、診斷陣列和訊息容量及路徑長度，未含配置器、索引和呼叫端副本。
+
+**有效範圍**　沒有副檔名的輸入也可能含有 \time，文件類別也可預設使用當日日期。新版檢查所有檔案，對已知時鐘、亂數、動態控制序列、Lua 和不明寫入目標停用快取，並固定加入本地日期。自訂設定檔和預設模擬器仍不快取。這些條件不能證明任意 TeX 程式的決定性。例如外部套件被替換而搜尋路徑不變，或編譯器被同長度覆寫並還原修改時間，仍可能重用舊產物。[快取實作與測試](../../apps/desktop-tauri/src/services/compile_service/cache.rs)
+
+**階段量測**　Windows 除錯建置，以模擬引擎的依賴失效測試加入 8 MiB 固定內容素材，預熱後重複六次。相較 5d51f50，重用磁碟摘要後，合併輸入與雜湊中位數從 183.78 降至 43.90 毫秒，重測為 40.55 毫秒。整次快取命中從 574.69 降至 487.33 毫秒，重測為 431.39 毫秒。首輪有一次 3958.98 毫秒的離群值，已納入統計。此量測在後續鎖與驅逐重構前執行，未測量真實引擎的冷啟動或 PDF 顯示。
 
 ## 延遲尾移視覺投影與視窗化 DOM 裝飾
 
@@ -113,7 +118,7 @@ Draft 段落預覽可以與基準快照共用依賴檔的位元組。初始時�
 
 ## 歷史修復屬性測試對照
 
-截至 36bf893 的 220 筆提交（含 84 筆 `fix-labelled` 及所有 CI／封裝／授權／測試基礎設施修復）均已完成審查並登錄於 [perf-history.csv](perf-history.csv)，表中包含傳統回歸測試與合併記錄，尚無逐一證明每個歷史錯誤都能讓對應屬性失敗。新增套件如下。
+截至 5d51f50 的 222 筆提交（含 84 筆 `fix-labelled` 及所有 CI／封裝／授權／測試基礎設施修復）均已完成審查並登錄於 [perf-history.csv](perf-history.csv)，表中包含傳統回歸測試與合併記錄，尚無逐一證明每個歷史錯誤都能讓對應屬性失敗。新增套件如下。
 
 - **文件核心與 SyncTeX**：[history_properties.rs](../../crates/document-core/tests/history_properties.rs)（解析樹包含與無重疊、前言 `\title`、隨機 UTF-16/CRLF 編輯模型等價性、負寬度 SyncTeX 反向搜尋）
 - **桌面編譯快取與串流雜湊**：[cache.rs](../../apps/desktop-tauri/src/services/compile_service/cache.rs)、[compile_service.rs](../../apps/desktop-tauri/tests/unit/compile_service.rs)、[windows_files.rs](../../apps/desktop-tauri/tests/unit/windows_files.rs)、[workspace_files.rs](../../apps/desktop-tauri/src/services/workspace_files.rs)

@@ -3,7 +3,7 @@
 //! bounded artifact reading, and configured compile output assembly.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use crate::{
     compile_config::CompileWorkspaceConfig,
     schemas::protocol::{
         CompileRequest, CompileResult, DocumentId, DocumentVersion, FileEntry, FileKind, RunId,
-        MAX_LOG_CHARACTERS, MAX_PDF_BYTES,
+        Revision, MAX_LOG_CHARACTERS, MAX_PDF_BYTES,
     },
     services::{
         filesystem::{CompileInputSnapshot, CompileOutputFile, CompileOutputKind},
@@ -56,8 +56,9 @@ pub(crate) struct CompileOverlay {
 
 #[derive(Clone, Debug)]
 pub(super) struct CompileSourceFile<'a> {
-    pub(super) path: RelativePath,
+    pub(super) path: &'a RelativePath,
     pub(super) bytes: &'a [u8],
+    pub(super) disk_revision: Option<&'a Revision>,
 }
 
 #[derive(Clone, Debug)]
@@ -392,7 +393,7 @@ pub(super) fn valid_compile_overlay_path(path: &RelativePath) -> bool {
 
 pub(super) fn apply_overlay<'a>(
     disk: &'a CompileInputSnapshot,
-    request: &CompileRequest,
+    request: &'a CompileRequest,
     overlay: &'a CompileOverlay,
 ) -> Result<CompileSourceSnapshot<'a>, CompileServiceError> {
     validate_overlay(request, overlay)?;
@@ -401,15 +402,13 @@ pub(super) fn apply_overlay<'a>(
         .files
         .iter()
         .map(|file| CompileSourceFile {
-            path: file.path.clone(),
+            path: &file.path,
             bytes: &file.bytes,
+            disk_revision: Some(&file.revision),
         })
         .collect::<Vec<_>>();
-    let mut file_indexes = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| (file.path.clone(), index))
-        .collect::<HashMap<_, _>>();
+    files.sort_unstable_by_key(|file| file.path.as_str());
+    let saved = files.len();
     let replacements = overlay
         .entry
         .iter()
@@ -421,25 +420,19 @@ pub(super) fn apply_overlay<'a>(
                 .map(|file| (&file.path, file.bytes.as_slice())),
         );
     for (path, bytes) in replacements {
-        let kind = entries
-            .iter()
-            .find(|entry| &entry.path == path)
-            .map(|entry| entry.kind);
-        match kind {
-            Some(FileKind::Directory) => {
-                return Err(CompileServiceError::InvalidRequest(
-                    "compile overlay targets a directory",
-                ))
-            }
-            Some(FileKind::File) => {
-                let Some(index) = file_indexes.get(path).copied() else {
-                    return Err(CompileServiceError::InvalidRequest(
-                        "compile overlay file is absent from the pinned snapshot",
-                    ));
-                };
+        // Only the sorted disk prefix can be replaced. validate_overlay rejects duplicate paths.
+        match files[..saved].binary_search_by_key(&path.as_str(), |file| file.path.as_str()) {
+            Ok(index) => {
                 files[index].bytes = bytes;
+                files[index].disk_revision = None;
             }
-            None => {
+            Err(_) => {
+                if let Some(entry) = entries.iter().find(|entry| &entry.path == path) {
+                    return Err(CompileServiceError::InvalidRequest(match entry.kind {
+                        FileKind::Directory => "compile overlay targets a directory",
+                        FileKind::File => "compile overlay file is absent from the pinned snapshot",
+                    }));
+                }
                 if path == &request.entry_path {
                     return Err(CompileServiceError::InvalidRequest(
                         "compile entry overlay is not a saved workspace file",
@@ -468,15 +461,14 @@ pub(super) fn apply_overlay<'a>(
                         ));
                     }
                 }
-                let index = files.len();
-                file_indexes.insert(path.clone(), index);
                 entries.push(FileEntry {
                     path: path.clone(),
                     kind: FileKind::File,
                 });
                 files.push(CompileSourceFile {
-                    path: path.clone(),
+                    path,
                     bytes,
+                    disk_revision: None,
                 });
             }
         }
@@ -500,7 +492,9 @@ pub(super) fn apply_overlay<'a>(
         ));
     }
     entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
-    files.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+    if files.len() != saved {
+        files.sort_unstable_by_key(|file| file.path.as_str());
+    }
     Ok(CompileSourceSnapshot { entries, files })
 }
 
