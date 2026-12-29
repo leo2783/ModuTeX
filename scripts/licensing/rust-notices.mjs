@@ -27,7 +27,7 @@ const requiredFiles = new Map([
 	['Unlicense OR MIT', [/^COPYING$/i, licenseFile('MIT')]],
 	['MIT OR Zlib OR Apache-2.0', [/^LICEN[CS]E$/i, licenseFile('APACHE'), licenseFile('MIT'), licenseFile('ZLIB')]],
 	['Apache-2.0 OR BSL-1.0', [licenseFile('APACHE'), licenseFile('BOOST')]],
-	['MIT', [/^LICEN[CS]E(?:\.md)?$/i]],
+	['MIT', [/^LICEN[CS]E(?:-MIT(?:\.[A-Za-z0-9_-]+)?|\.md)?$/i]],
 	['(MIT OR Apache-2.0) AND Unicode-3.0', [licenseFile('APACHE'), licenseFile('MIT'), licenseFile('UNICODE')]]
 ]);
 const rootLegalName = /^(?:licen[cs]es?|notices?|copying|copyrights?)(?:$|[._-])/i;

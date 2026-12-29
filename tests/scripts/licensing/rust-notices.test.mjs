@@ -17,12 +17,12 @@ test('generated Rust notices retain exact locked runtime and Unicode license tex
 	assert.equal(metadata.status, 0, metadata.stderr);
 	const packages = JSON.parse(metadata.stdout).packages;
 	const notices = await readFile(join(root, output), 'utf8');
-	for (const name of ['flate2', 'serde', 'serde_json', 'wasm-bindgen', 'unicode-ident']) {
+	for (const name of ['flate2', 'serde', 'serde_json', 'wasm-bindgen', 'unicode-ident', 'zmij']) {
 		const pkg = packages.find(pkg => pkg.name === name);
 		assert(pkg, `Missing locked dependency ${name}`);
 		assert(notices.includes(`## ${name} ${pkg.version}\n`));
 		assert(notices.includes(pkg.license));
-		for (const filename of name === 'unicode-ident' ? ['LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE-UNICODE'] : ['LICENSE-APACHE', 'LICENSE-MIT']) {
+		for (const filename of name === 'unicode-ident' ? ['LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE-UNICODE'] : name === 'zmij' ? ['LICENSE-MIT'] : ['LICENSE-APACHE', 'LICENSE-MIT']) {
 			const original = await readFile(join(dirname(pkg.manifest_path), filename), 'utf8');
 			assert(notices.includes(original), `Changed or missing upstream text: ${name}/${filename}`);
 		}
