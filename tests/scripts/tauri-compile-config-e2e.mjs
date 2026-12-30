@@ -10,7 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import { clickFileAction } from './helpers/app-file-actions.mjs';
 import { createNativeCdpConfig } from './helpers/native-cdp-config.mjs';
-import { waitNativeCdp } from './helpers/wait-native-cdp.mjs';
+import { waitNativeCdp, waitNativeCdpPage } from './helpers/wait-native-cdp.mjs';
 import { articleText, articleChunks } from '../../apps/frontend/tests/helpers/mixed-article.mjs';
 const root=resolve(import.meta.dirname,'../..'),evidence=join(root,'.verification-artifacts/tauri');
 const exe=resolve(process.env.MODUTEX_TEST_EXE??join(root,'apps/desktop-tauri/target/release/modutex-desktop-tauri.exe'));
@@ -61,7 +61,7 @@ async function assertManagedEngine(){
 async function compile(cold = false){const started=performance.now();await page.getByRole('button',{name:/^(編譯 PDF|Compile PDF)$/}).click();await page.getByRole('button',{name:/^(取消編譯|Cancel compilation)$/}).waitFor({timeout:15000});if(cold)await assertManagedEngine();await page.waitForFunction(()=>/編譯完成|Compilation completed|編譯失敗|Compilation failed/.test(document.querySelector('.compile-status')?.textContent??''),null,{timeout:330000});assert.match(await page.locator('.compile-status').innerText(),/編譯完成|Compilation completed/,'real native compile must publish successfully');await page.waitForFunction(()=>/PDF 已更新|PDF updated/.test(document.querySelector('.compile-status')?.textContent??'')&&document.querySelector('.pdf-scroll')?.getAttribute('aria-busy')==='false',null,{timeout:20000});receipt.checks.push({compileMs:Math.round(performance.now()-started),coldCache:cold});}
 try{
  await waitNativeCdp({ app, port:nativeCdp.port, evidence, lane: 'compile-config', stderr: () => stderr, launchError: () => launchError });
- browser=await chromium.connectOverCDP(`http://127.0.0.1:${nativeCdp.port}`,{timeout:10000});for(const until=Date.now()+10000;Date.now()<until;){page=browser.contexts().flatMap(c=>c.pages())[0];if(page)break;await delay(50)}assert(page);page.on('pageerror',e=>receipt.pageErrors.push(e.message));
+ browser=await chromium.connectOverCDP(`http://127.0.0.1:${nativeCdp.port}`,{timeout:10000});page=await waitNativeCdpPage(browser,{app,stderr:()=>stderr,launchError:()=>launchError});assert(page);page.on('pageerror',e=>receipt.pageErrors.push(e.message));
  await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
  await page.exposeFunction('recordNativeWatchFailure', value => receipt.watchFailures.push(value));
  await page.evaluate(async()=>{const api=window.__TAURI_INTERNALS__;await api.invoke('plugin:event|listen',{event:'frontend://files/error',target:{kind:'Any'},handler:api.transformCallback(event=>window.recordNativeWatchFailure(event.payload))});});
