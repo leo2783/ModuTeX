@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import test from 'node:test';
-import { waitNativeCdp } from './helpers/wait-native-cdp.mjs';
+import { waitNativeCdp, waitNativeCdpPage } from './helpers/wait-native-cdp.mjs';
 
 const windows = process.platform === 'win32';
 const run = (file, args, options = {}) => new Promise((accept, reject) => execFile(file, args,
@@ -171,4 +171,39 @@ exit 0
     assert(owned.some(p => p.commandLine.includes('hung command.mjs')));
     for (const process of owned) assert.throws(() => globalThis.process.kill(process.processId, 0), /ESRCH/);
   } finally { await rm(fixture, { recursive: true, force: true }); }
+});
+
+test('CDP page wait handles delayed WebView2 context/page creation and host exit fast-fail', async () => {
+  const readyPage = { id: 'ready-page' };
+  const immediate = await waitNativeCdpPage({ contexts: () => [{ pages: () => [readyPage] }] }, { timeoutMs: 200 });
+  assert.equal(immediate, readyPage);
+
+  let polls = 0;
+  const delayedPage = { id: 'delayed-page' };
+  const delayed = await waitNativeCdpPage({
+    contexts() {
+      polls += 1;
+      if (polls === 1) return [];
+      if (polls === 2) return [{ pages: () => [] }];
+      return [{ pages: () => [delayedPage] }];
+    }
+  }, { app: { exitCode: null }, stderr: () => '', launchError: () => undefined, timeoutMs: 1000 });
+  assert.equal(delayed, delayedPage);
+  assert.equal(polls, 3);
+
+  await assert.rejects(
+    waitNativeCdpPage(
+      { contexts: () => [] },
+      { app: { exitCode: 42 }, stderr: () => 'webview crashed', launchError: () => undefined, timeoutMs: 1000 }
+    ),
+    /host exited 42 before exposing a CDP page: webview crashed/
+  );
+
+  await assert.rejects(
+    waitNativeCdpPage(
+      { contexts: () => [{ pages: () => [] }] },
+      { app: { exitCode: null }, stderr: () => 'no page', launchError: () => undefined, timeoutMs: 80 }
+    ),
+    /WebView2 CDP browser exposed no page after 80ms \(contexts=1\): no page/
+  );
 });
