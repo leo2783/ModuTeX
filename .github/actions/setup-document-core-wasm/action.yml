@@ -13,8 +13,15 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "Rust toolchain selection failed with exit code $LASTEXITCODE" }
         rustup target add wasm32-unknown-unknown --toolchain 1.97.1-x86_64-pc-windows-msvc
         if ($LASTEXITCODE -ne 0) { throw "WebAssembly target installation failed with exit code $LASTEXITCODE" }
-        cargo install wasm-bindgen-cli --version 0.2.129 --locked
-        if ($LASTEXITCODE -ne 0) { throw "wasm-bindgen CLI installation failed with exit code $LASTEXITCODE" }
+        $prevOptLevel = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
+        $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = '0'
+        try {
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          if ($LASTEXITCODE -ne 0) { throw "wasm-bindgen CLI installation failed with exit code $LASTEXITCODE" }
+        } finally {
+          if ($null -eq $prevOptLevel) { Remove-Item Env:CARGO_PROFILE_RELEASE_OPT_LEVEL -ErrorAction SilentlyContinue }
+          else { $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $prevOptLevel }
+        }
         $rustcVersion = rustc --version
         if ($LASTEXITCODE -ne 0 -or $rustcVersion -notmatch '^rustc 1\.97\.1(?:\s|$)') {
           throw "Rust 1.97.1 is required, got '$rustcVersion'"
@@ -35,7 +42,7 @@ runs:
         rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
         rustup default 1.97.1
         rustup target add wasm32-unknown-unknown --toolchain 1.97.1
-        cargo install wasm-bindgen-cli --version 0.2.129 --locked
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=0 cargo install wasm-bindgen-cli --version 0.2.129 --locked
         rustc_version="$(rustc --version)"
         case "$rustc_version" in
           "rustc 1.97.1"*) ;;

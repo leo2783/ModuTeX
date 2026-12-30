@@ -15,7 +15,7 @@ defaults:
 jobs:
   supply-chain:
     name: Dependency and registry security
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout verified source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -63,7 +63,7 @@ jobs:
           if-no-files-found: error
   rustsec-audit:
     name: RustSec dependency audit
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout verified source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -73,15 +73,22 @@ jobs:
           fetch-depth: 1
       - name: Install Rust toolchain 1.97.1
         run: |
-          rustup toolchain install 1.97.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install 1.97.1 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw "Rust toolchain installation failed with exit code $LASTEXITCODE" }
-          rustup default 1.97.1-x86_64-pc-windows-msvc
+          rustup default 1.97.1
           if ($LASTEXITCODE -ne 0) { throw "Rust toolchain selection failed with exit code $LASTEXITCODE" }
       - name: Install cargo-audit 0.22.2
         id: install-cargo-audit
         run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          if ($LASTEXITCODE -ne 0) { throw "cargo-audit installation failed with exit code $LASTEXITCODE" }
+          $prevOptLevel = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
+          $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = '0'
+          try {
+            cargo install cargo-audit --version 0.22.2 --locked
+            if ($LASTEXITCODE -ne 0) { throw "cargo-audit installation failed with exit code $LASTEXITCODE" }
+          } finally {
+            if ($null -eq $prevOptLevel) { Remove-Item Env:CARGO_PROFILE_RELEASE_OPT_LEVEL -ErrorAction SilentlyContinue }
+            else { $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $prevOptLevel }
+          }
           $auditVersion = cargo audit --version
           if ($LASTEXITCODE -ne 0 -or $auditVersion -notmatch '^cargo-audit-audit 0\.22\.2$') {
             throw "cargo-audit 0.22.2 required, got $auditVersion"

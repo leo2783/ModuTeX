@@ -51,7 +51,7 @@ jobs:
         run: node --test crates/document-core/tests/wasm.test.mjs crates/document-core/tests/resource-limits.test.mjs
   rust-format:
     name: Rust formatting
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout verified source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -61,9 +61,9 @@ jobs:
           fetch-depth: 1
       - name: Install Rust toolchain 1.97.1 with rustfmt
         run: |
-          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt
           if ($LASTEXITCODE -ne 0) { throw "Rust toolchain installation failed with exit code $LASTEXITCODE" }
-          rustup default 1.97.1-x86_64-pc-windows-msvc
+          rustup default 1.97.1
           if ($LASTEXITCODE -ne 0) { throw "Rust toolchain selection failed with exit code $LASTEXITCODE" }
       - name: Verify Rust toolchain versions
         run: |
