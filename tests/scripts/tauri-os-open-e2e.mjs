@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {resolve, join, dirname, basename, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
-import {waitNativeCdp} from './helpers/wait-native-cdp.mjs';
+import {waitNativeCdp, waitNativeCdpPage} from './helpers/wait-native-cdp.mjs';
 import {createNativeCdpConfig} from './helpers/native-cdp-config.mjs';
 import {realPdf} from '../../apps/frontend/tests/helpers/pdf-fixture.mjs';
 
@@ -67,7 +67,7 @@ try {
     await waitNativeCdp({app, port:nativeCdp.port, evidence, lane: 'os-open', stderr: () => stderr, launchError: () => launchError});
     trace('connect to native CDP endpoint');
     browser=await chromium.connectOverCDP('http://127.0.0.1:'+nativeCdp.port,{timeout:10000});
-    page=browser.contexts().flatMap(context=>context.pages())[0];
+    page=await waitNativeCdpPage(browser,{app,stderr:()=>stderr,launchError:()=>launchError});
     assert(page);
     const pageErrors=[];receipt.pageErrors=pageErrors;
     page.on('pageerror',error=>pageErrors.push(error.message));

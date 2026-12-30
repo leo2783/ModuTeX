@@ -10,7 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import { clickFileAction, waitForFileActions } from './helpers/app-file-actions.mjs';
 import { createNativeCdpConfig } from './helpers/native-cdp-config.mjs';
-import { waitNativeCdp } from './helpers/wait-native-cdp.mjs';
+import { waitNativeCdp, waitNativeCdpPage } from './helpers/wait-native-cdp.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const evidence = join(root, '.verification-artifacts/tauri');
@@ -46,7 +46,7 @@ const watchdog = setTimeout(() => {
 try {
     await waitNativeCdp({ app, port: nativeCdp.port, evidence, lane: 'g2-workbench', stderr: () => stderr, launchError: () => launchError });
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${nativeCdp.port}`, {timeout: 10000});
-    page = browser.contexts()[0].pages()[0];
+    page = await waitNativeCdpPage(browser, { app, stderr: () => stderr, launchError: () => launchError });
     assert(page, 'actual app page');
     const pageErrors = [], confirmations = [];
     receipt.pageErrors = pageErrors;
