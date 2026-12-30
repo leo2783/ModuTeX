@@ -60,6 +60,23 @@ export async function waitNativeCdp({ app, port, evidence, lane, stderr, launchE
   }
 }
 
+export async function waitNativeCdpPage(browser, { app, stderr, launchError, timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (launchError?.()) throw launchError();
+    if (app && app.exitCode !== null) {
+      const output = typeof stderr === 'function' ? stderr() : '';
+      throw Error(`host exited ${app.exitCode} before exposing a CDP page: ${output}`);
+    }
+    const page = browser.contexts().flatMap(context => context.pages())[0];
+    if (page) return page;
+    await delay(Math.min(50, Math.max(0, deadline - Date.now())));
+  }
+  const contextCount = browser.contexts().length;
+  const output = typeof stderr === 'function' ? stderr() : '';
+  throw Error(`WebView2 CDP browser exposed no page after ${timeoutMs}ms (contexts=${contextCount})${output ? `: ${output}` : ''}`);
+}
+
 async function inspectCdpListeners(ownedProcessId, port) {
   if (!Number.isSafeInteger(ownedProcessId) || ownedProcessId <= 0) {
     throw new Error('Cannot validate CDP listener ownership without the native host PID');
