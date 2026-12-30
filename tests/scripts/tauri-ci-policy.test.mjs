@@ -421,15 +421,18 @@ export function validateTauriCiContract(wf) {
 	validatePackageAndLifecycle(wf, gates);
 }
 
-test('automatic CI admits every branch and Markdown-only events for scoped checks', async () => {
+test('automatic CI validates every PR and main/dev pushes without duplicating tag or feature-branch runs', async () => {
 	const { on: triggers } = (await workflow()).workflow;
-	for (const event of ['push', 'pull_request']) {
-		const filters = triggers[event];
-		assert.equal(filters.branches, undefined, `${event} must not restrict CI to named development branches`);
-		assert.equal(filters['branches-ignore'], undefined, `${event} must include documentation branches with code changes`);
-		assert.equal(filters.paths, undefined, `${event} must not allowlist source paths`);
-		assert.equal(filters['paths-ignore'], undefined, `${event} must still validate Markdown-only changes`);
-	}
+	assert.deepEqual(triggers.push.branches, ['main', 'dev'], 'push CI must target main and dev only to avoid duplicate tag and PR-branch runs');
+	assert.equal(triggers.push['branches-ignore'], undefined);
+	assert.equal(triggers.push.tags, undefined, 'tag pushes must be verified by tauri-release.yml without duplicate CI');
+	assert.equal(triggers.push.paths, undefined, 'push must not allowlist source paths');
+	assert.equal(triggers.push['paths-ignore'], undefined, 'push must still validate Markdown-only changes');
+
+	assert.equal(triggers.pull_request.branches, undefined, 'pull_request must not restrict CI to named development branches');
+	assert.equal(triggers.pull_request['branches-ignore'], undefined, 'pull_request must include documentation branches with code changes');
+	assert.equal(triggers.pull_request.paths, undefined, 'pull_request must not allowlist source paths');
+	assert.equal(triggers.pull_request['paths-ignore'], undefined, 'pull_request must still validate Markdown-only changes');
 });
 
 test('expanded CI reusable-workflow graph preserves required checks and exact build-to-E2E provenance', async () => {
